@@ -3,7 +3,12 @@
 // ================================================================
 require("dotenv").config();
 const express = require("express");
-const cors = require("cors");
+app.use(
+  cors({
+    origin: ["http://localhost:5173", "https://your-app.netlify.app"],
+    credentials: true,
+  }),
+);
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const pool = require("./db");
