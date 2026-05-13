@@ -5,7 +5,7 @@ require("dotenv").config();
 const express = require("express");
 app.use(
   cors({
-    origin: ["http://localhost:5173", "https://your-app.netlify.app"],
+    origin: ["http://localhost:5173", "https://daryeelerp.netlify.app/"],
     credentials: true,
   }),
 );

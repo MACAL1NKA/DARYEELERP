@@ -11,7 +11,6 @@ import {
   CreditCard,
   Package,
   FileText,
-  BookOpen,
   Landmark,
 } from "lucide-react";
 import API_BASE_URL from "./../config";
@@ -85,11 +84,7 @@ interface InventorySummary {
   total_items: number;
   total_value: number;
 }
-interface AssetSummary {
-  count: number;
-  total_cost: number;
-  total_value: number;
-}
+
 interface JournalEntry {
   id: number;
   entry_date: string;
@@ -168,13 +163,6 @@ const EMPTY_STATEMENTS: AccountingStatements = {
   cash_flow: {},
   controls: {},
 };
-type ReportSection =
-  | "currentAssets"
-  | "nonCurrentAssets"
-  | "liabilities"
-  | "equity"
-  | "revenue";
-
 // Helper to format numbers as US currency with two decimals
 const fmt = (n: number) =>
   n.toLocaleString("en-US", {
@@ -283,13 +271,13 @@ export default function Accounting() {
   // Aggregated daily totals for the selected month
   const [dailySummaries, setDailySummaries] = useState<DailySummary[]>([]);
   // Sales records for the selected day
-  const [dateSales, setDateSales] = useState<Sale[]>([]);
+  const [, setDateSales] = useState<Sale[]>([]);
   // ID of the expanded sale row in the daily sales table
   const [expandedId, setExpandedId] = useState<number | null>(null);
   // Loading indicator for the monthly summary request
   const [loading, setLoading] = useState(true);
   // Loading indicator for the daily sales request
-  const [dateLoading, setDateLoading] = useState(false);
+  const [, setDateLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [tabLoading, setTabLoading] = useState(false);
   const [tabError, setTabError] = useState("");
@@ -299,16 +287,9 @@ export default function Accounting() {
     total_items: 0,
     total_value: 0,
   });
-  const [assetSummary, setAssetSummary] = useState<AssetSummary>({
-    count: 0,
-    total_cost: 0,
-    total_value: 0,
-  });
-  const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
+  const [, setJournalEntries] = useState<JournalEntry[]>([]);
   const [statements, setStatements] =
     useState<AccountingStatements>(EMPTY_STATEMENTS);
-  const [expandedReport, setExpandedReport] =
-    useState<ReportSection>("currentAssets");
 
   // =====================
   // Data Fetching
@@ -694,31 +675,6 @@ export default function Accounting() {
   const openPurchaseOrders = purchaseOrders.filter(
     (po) => !["received", "cancelled"].includes(po.status),
   ).length;
-  const journalTotal = journalEntries.reduce(
-    (sum, entry) => sum + Number(entry.amount || 0),
-    0,
-  );
-  const payableEntries = journalEntries.filter((entry) =>
-    `${entry.debit_account} ${entry.credit_account}`
-      .toLowerCase()
-      .includes("payable"),
-  );
-  const accountsPayable = payableEntries.reduce((sum, entry) => {
-    const amount = Number(entry.amount || 0);
-    const credit = entry.credit_account?.toLowerCase().includes("payable");
-    const debit = entry.debit_account?.toLowerCase().includes("payable");
-    return sum + (credit ? amount : debit ? -amount : 0);
-  }, 0);
-  const currentAssets = receivableTotal + Number(inventorySummary.total_value);
-  const nonCurrentAssets = Number(assetSummary.total_value);
-  const totalAssets = currentAssets + nonCurrentAssets;
-  const netAssets = totalAssets - accountsPayable;
-
-  const toggleReport = (section: ReportSection) => {
-    setExpandedReport((current) =>
-      current === section ? "currentAssets" : section,
-    );
-  };
 
   const pl = statements.profit_loss || {};
   const bs = statements.balance_sheet || {};

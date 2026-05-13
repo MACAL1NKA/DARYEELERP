@@ -1,15 +1,13 @@
-import { useState, useEffect, Fragment, type ReactElement } from "react";
+import { useState, useEffect, type ReactElement } from "react";
 import {
   Plus,
-  X,
   Edit2,
   Trash2,
   Save,
   AlertCircle,
   Loader2,
-  ChevronDown,
 } from "lucide-react";
-import { useAuth, useAuthFetch } from "../AuthContext";
+import { useAuthFetch } from "../AuthContext";
 import API_BASE_URL from "../config";
 
 // ═══════════════════════════════════════════════════════════════════
@@ -41,7 +39,6 @@ interface Brand {
 }
 
 type TabType = "units" | "groups" | "brands";
-type EditingType = Unit | StockGroup | Brand | null;
 
 // ═══════════════════════════════════════════════════════════════════
 // COMPONENTS
@@ -547,7 +544,7 @@ function UnitsTab(props: UnitsTabProps): ReactElement {
                       value={props.editingUnit.name}
                       onChange={(e) =>
                         props.setEditingUnit({
-                          ...props.editingUnit,
+                          ...props.editingUnit!,
                           name: e.target.value,
                         })
                       }
@@ -558,7 +555,7 @@ function UnitsTab(props: UnitsTabProps): ReactElement {
                       value={props.editingUnit.abbreviation || ""}
                       onChange={(e) =>
                         props.setEditingUnit({
-                          ...props.editingUnit,
+                          ...props.editingUnit!,
                           abbreviation: e.target.value,
                         })
                       }
@@ -700,7 +697,7 @@ function StockGroupsTab(props: StockGroupsTabProps): ReactElement {
                     value={props.editingGroup.name}
                     onChange={(e) =>
                       props.setEditingGroup({
-                        ...props.editingGroup,
+                        ...props.editingGroup!,
                         name: e.target.value,
                       })
                     }
@@ -710,7 +707,7 @@ function StockGroupsTab(props: StockGroupsTabProps): ReactElement {
                     value={props.editingGroup.description || ""}
                     onChange={(e) =>
                       props.setEditingGroup({
-                        ...props.editingGroup,
+                        ...props.editingGroup!,
                         description: e.target.value,
                       })
                     }
@@ -850,7 +847,7 @@ function BrandsTab(props: BrandsTabProps): ReactElement {
                     value={props.editingBrand.name}
                     onChange={(e) =>
                       props.setEditingBrand({
-                        ...props.editingBrand,
+                        ...props.editingBrand!,
                         name: e.target.value,
                       })
                     }
@@ -860,7 +857,7 @@ function BrandsTab(props: BrandsTabProps): ReactElement {
                     value={props.editingBrand.description || ""}
                     onChange={(e) =>
                       props.setEditingBrand({
-                        ...props.editingBrand,
+                        ...props.editingBrand!,
                         description: e.target.value,
                       })
                     }
