@@ -15,6 +15,17 @@ if (!JWT_SECRET) {
 }
 const SALT_ROUNDS = 10;
 
+app.get("/", (req, res) => {
+  res.status(200).send("Daryeel ERP Backend Running");
+});
+
+app.get("/api/health", (req, res) => {
+  res.json({
+    status: "ok",
+    message: "Daryeel ERP API is live",
+  });
+});
+
 // ================================================================
 // AUTH MIDDLEWARE
 // ================================================================
