@@ -10,6 +10,9 @@ const pool = require("./db");
 
 const JWT_SECRET =
   process.env.JWT_SECRET || "daryeel-erp-secret-key-change-in-prod";
+if (!JWT_SECRET) {
+  console.error("JWT_SECRET is missing");
+}
 const SALT_ROUNDS = 10;
 
 // ================================================================
