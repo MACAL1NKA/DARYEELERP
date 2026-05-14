@@ -3835,6 +3835,7 @@ app.get("/api/inventory/summary", requireAuth, async (req, res) => {
 app.get("/api/inventory/search-for-sale", requireAuth, async (req, res) => {
   try {
     await ensureInventoryPricingSchema(pool);
+    await backfillLegacyInventoryStock();
     const { query } = req.query;
     const includeZeroStock = req.query.include_zero === "true";
     const pattern = normalizeStockSearch(query);
@@ -8281,16 +8282,23 @@ function addStockSearchCondition(sqlParts, params, alias, rawSearch) {
 
   params.push(pattern);
   const patternParam = params.length;
-  const compactValue = String(rawSearch || "").replace(/[^a-zA-Z0-9]+/g, "");
-  if (!compactValue) {
-    sqlParts.push(`${alias}.part_name ILIKE $${patternParam}`);
-    return;
-  }
 
+  const compactValue = String(rawSearch || "").replace(/[^a-zA-Z0-9]+/g, "");
   params.push(`%${compactValue}%`);
-  sqlParts.push(
-    `(${alias}.part_name ILIKE $${patternParam} OR regexp_replace(${alias}.part_name, '[^[:alnum:]]+', '', 'g') ILIKE $${params.length})`,
-  );
+  const compactParam = params.length;
+
+  sqlParts.push(`
+    (
+      ${alias}.part_name ILIKE $${patternParam}
+      OR COALESCE(${alias}.serial_no, '') ILIKE $${patternParam}
+      OR COALESCE(${alias}.part_number, '') ILIKE $${patternParam}
+      OR COALESCE(${alias}.brand, '') ILIKE $${patternParam}
+      OR COALESCE(${alias}.item_group, '') ILIKE $${patternParam}
+      OR regexp_replace(COALESCE(${alias}.part_name,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
+      OR regexp_replace(COALESCE(${alias}.serial_no,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
+      OR regexp_replace(COALESCE(${alias}.part_number,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
+    )
+  `);
 }
 
 let legacyInventoryStockBackfillReady = false;
