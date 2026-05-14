@@ -15,6 +15,10 @@ if (!JWT_SECRET) {
 }
 const SALT_ROUNDS = 10;
 
+const app = express();
+app.use(cors());
+app.use(express.json());
+
 app.get("/", (req, res) => {
   res.status(200).send("Daryeel ERP Backend Running");
 });
@@ -375,10 +379,6 @@ async function logActivity({
     console.error("Activity log error (non-fatal):", err.message);
   }
 }
-
-const app = express();
-app.use(cors());
-app.use(express.json());
 
 // ================================================================
 // AUTH ROUTES
