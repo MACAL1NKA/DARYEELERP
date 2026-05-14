@@ -1,16 +1,22 @@
 const { Pool } = require("pg");
 
+const isProduction = process.env.NODE_ENV === "production";
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: {
-    rejectUnauthorized: false,
-  },
+  ssl: isProduction
+    ? {
+        rejectUnauthorized: false,
+      }
+    : false,
 });
 
-// Test connection on startup
 pool
   .connect()
-  .then(() => console.log("✅ PostgreSQL Connected"))
+  .then((client) => {
+    console.log("✅ PostgreSQL Connected");
+    client.release();
+  })
   .catch((err) => console.error("❌ Database connection failed:", err));
 
 module.exports = pool;
