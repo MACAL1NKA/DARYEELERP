@@ -112,7 +112,7 @@ export default function CashSales() {
   const authFetch = useAuthFetch();
   const toast = useToast();
   const { isManagement } = useAuth();
-  const departmentFilter = useDepartmentFilter({ types: ["selling"] });
+  const departmentFilter = useDepartmentFilter({ types: ["selling", "store"] });
   // =====================
   // State Management
   // =====================
@@ -263,6 +263,8 @@ export default function CashSales() {
   const handleCompleteSale = () => saveCashSale(false);
   const handleDraftSale = () => saveCashSale(true);
   const blockedBySerial = serialEditable && !serialNumber.trim();
+  const blockedByDept =
+    departmentFilter.enabled && departmentFilter.value === "all";
 
   // =====================
   // Search & Row Management
@@ -405,304 +407,336 @@ export default function CashSales() {
             departments={departmentFilter.departments}
             value={departmentFilter.value}
             onChange={departmentFilter.setValue}
-            allLabel="All Selling Departments"
+            allowAll={false}
           />
+        )}
+        {departmentFilter.enabled && departmentFilter.value === "all" && (
+          <p className="text-[10px] font-bold uppercase tracking-wider text-amber-600">
+            ⚠ Select a department to continue
+          </p>
         )}
       </div>
 
       {activeView === "new" && (
         <>
-      <div className="mb-4 grid gap-4 md:grid-cols-[minmax(280px,420px)_1fr]">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="mb-2 flex items-center justify-between gap-3">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Invoice Number
-            </p>
-            <span
-              className={`rounded-full px-2 py-1 text-[10px] font-extrabold uppercase ${
-                serialMode === "book"
-                  ? "bg-amber-100 text-amber-700"
-                  : "bg-blue-100 text-blue-700"
-              }`}
-            >
-              {serialMode === "book" ? "Book invoice" : "Auto"}
-            </span>
+          <div className="mb-4 grid gap-4 md:grid-cols-[minmax(280px,420px)_1fr]">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Invoice Number
+                </p>
+                <span
+                  className={`rounded-full px-2 py-1 text-[10px] font-extrabold uppercase ${
+                    serialMode === "book"
+                      ? "bg-amber-100 text-amber-700"
+                      : "bg-blue-100 text-blue-700"
+                  }`}
+                >
+                  {serialMode === "book" ? "Book invoice" : "Auto"}
+                </span>
+              </div>
+              {serialEditable ? (
+                <input
+                  value={serialNumber}
+                  onChange={(event) =>
+                    setSerialNumber(event.target.value.toUpperCase())
+                  }
+                  placeholder="Enter book invoice number"
+                  className="h-11 w-full rounded-lg border border-amber-200 bg-amber-50 px-3 font-mono text-sm font-extrabold text-slate-800 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
+                />
+              ) : (
+                <p className="font-mono text-lg font-extrabold text-blue-600">
+                  {serialNumber}
+                </p>
+              )}
+              <p className="mt-2 text-[10px] font-bold uppercase text-slate-400">
+                {serialDepartment || "Selected department"} controls this
+                sequence
+              </p>
+            </div>
           </div>
-          {serialEditable ? (
-            <input
-              value={serialNumber}
-              onChange={(event) => setSerialNumber(event.target.value.toUpperCase())}
-              placeholder="Enter book invoice number"
-              className="h-11 w-full rounded-lg border border-amber-200 bg-amber-50 px-3 font-mono text-sm font-extrabold text-slate-800 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
-            />
-          ) : (
-            <p className="font-mono text-lg font-extrabold text-blue-600">
-              {serialNumber}
-            </p>
-          )}
-          <p className="mt-2 text-[10px] font-bold uppercase text-slate-400">
-            {serialDepartment || "Selected department"} controls this sequence
-          </p>
-        </div>
-      </div>
-      <div className="mb-4 bg-white px-6 py-2 rounded-xl border border-slate-200 shadow-sm flex items-center gap-4">
-        <div className="bg-slate-50 p-1.5 rounded-lg">
-          <User size={18} className="text-slate-400" />
-        </div>
-        <div className="flex-1">
-          <p className="text-[9px] font-bold text-slate-400 uppercase tracking-tight">
-            Customer Details
-          </p>
-          <input
-            type="text"
-            value={customerName}
-            placeholder="Customer (Optional)"
-            className="w-full outline-none text-sm font-semibold text-slate-700 bg-transparent capitalize placeholder:text-slate-300"
-            onChange={(e) => setCustomerName(e.target.value)}
-          />
-        </div>
-      </div>
+          <div className="mb-4 bg-white px-6 py-2 rounded-xl border border-slate-200 shadow-sm flex items-center gap-4">
+            <div className="bg-slate-50 p-1.5 rounded-lg">
+              <User size={18} className="text-slate-400" />
+            </div>
+            <div className="flex-1">
+              <p className="text-[9px] font-bold text-slate-400 uppercase tracking-tight">
+                Customer Details
+              </p>
+              <input
+                type="text"
+                value={customerName}
+                placeholder="Customer (Optional)"
+                className="w-full outline-none text-sm font-semibold text-slate-700 bg-transparent capitalize placeholder:text-slate-300"
+                onChange={(e) => setCustomerName(e.target.value)}
+              />
+            </div>
+          </div>
 
-      <div className="grid grid-cols-4 gap-4 mb-8">
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <p className="text-xs text-slate-500 uppercase font-bold tracking-wider text-[10px]">
-            Items in Cart
-          </p>
-          <p className="text-xl font-bold text-slate-800">
-            {rows.filter((r) => r.part_id).length}
-          </p>
-        </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <p className="text-xs text-slate-500 uppercase font-bold tracking-wider text-[10px]">
-            Subtotal
-          </p>
-          <p className="text-xl font-bold text-slate-800 font-mono">
-            ${subtotal.toFixed(2)}
-          </p>
-        </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-blue-500">
-          <p className="text-xs text-slate-500 uppercase font-bold tracking-wider text-[10px]">
-            Grand Total
-          </p>
-          <p className="text-xl font-bold text-blue-600 font-mono">
-            ${grandTotal.toFixed(2)}
-          </p>
-        </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <p className="text-xs text-slate-500 uppercase font-bold tracking-wider text-[10px]">
-            Profit Status
-          </p>
-          <p
-            className={`text-xl font-bold ${hasLoss ? "text-red-500" : "text-green-600"}`}
-          >
-            {hasLoss ? "Loss Warning" : "Healthy"}
-          </p>
-        </div>
-      </div>
-
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-visible">
-        <table className="w-full text-left border-collapse">
-          <thead className="bg-slate-50 border-b border-slate-200">
-            <tr>
-              <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase">
-                Part Description
-              </th>
-              <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase text-center">
-                Qty
-              </th>
-              <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase text-center">
-                Price
-              </th>
-              <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase text-right">
+          <div className="grid grid-cols-4 gap-4 mb-8">
+            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+              <p className="text-xs text-slate-500 uppercase font-bold tracking-wider text-[10px]">
+                Items in Cart
+              </p>
+              <p className="text-xl font-bold text-slate-800">
+                {rows.filter((r) => r.part_id).length}
+              </p>
+            </div>
+            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+              <p className="text-xs text-slate-500 uppercase font-bold tracking-wider text-[10px]">
                 Subtotal
-              </th>
-              <th className="px-6 py-4 w-16"></th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows.map((row, index) => (
-              <tr key={index} className="hover:bg-blue-50/30 transition-colors">
-                <td className="px-6 py-4 relative">
-                  <div className="relative">
-                    <Search
-                      className="absolute left-3 top-2.5 text-slate-400"
-                      size={16}
-                    />
-                    <input
-                      type="text"
-                      value={row.part_name}
-                      autoComplete="off"
-                      onKeyDown={(e) => handleKeyDown(e, index)}
-                      onChange={(e) => handleItemSearch(index, e.target.value)}
-                      onFocus={() =>
-                        row.part_name.length > 1 && setActiveSearchIndex(index)
-                      }
-                      onBlur={() =>
-                        setTimeout(() => setActiveSearchIndex(null), 200)
-                      }
-                      placeholder="Search 17,000+ items..."
-                      className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm uppercase font-semibold outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                    {activeSearchIndex === index &&
-                      searchResults.length > 0 && (
-                        <div
-                          ref={dropdownRef}
-                          onMouseDown={(e) => e.preventDefault()}
-                          className="absolute z-[100] left-0 right-0 mt-1 bg-white border border-slate-200 shadow-xl rounded-lg max-h-60 overflow-y-auto"
-                        >
-                          {searchResults.map((item, i) => (
+              </p>
+              <p className="text-xl font-bold text-slate-800 font-mono">
+                ${subtotal.toFixed(2)}
+              </p>
+            </div>
+            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-blue-500">
+              <p className="text-xs text-slate-500 uppercase font-bold tracking-wider text-[10px]">
+                Grand Total
+              </p>
+              <p className="text-xl font-bold text-blue-600 font-mono">
+                ${grandTotal.toFixed(2)}
+              </p>
+            </div>
+            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+              <p className="text-xs text-slate-500 uppercase font-bold tracking-wider text-[10px]">
+                Profit Status
+              </p>
+              <p
+                className={`text-xl font-bold ${hasLoss ? "text-red-500" : "text-green-600"}`}
+              >
+                {hasLoss ? "Loss Warning" : "Healthy"}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-visible">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-slate-50 border-b border-slate-200">
+                <tr>
+                  <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase">
+                    Part Description
+                  </th>
+                  <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase text-center">
+                    Qty
+                  </th>
+                  <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase text-center">
+                    Price
+                  </th>
+                  <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase text-right">
+                    Subtotal
+                  </th>
+                  <th className="px-6 py-4 w-16"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((row, index) => (
+                  <tr
+                    key={index}
+                    className="hover:bg-blue-50/30 transition-colors"
+                  >
+                    <td className="px-6 py-4 relative">
+                      <div className="relative">
+                        <Search
+                          className="absolute left-3 top-2.5 text-slate-400"
+                          size={16}
+                        />
+                        <input
+                          type="text"
+                          value={row.part_name}
+                          autoComplete="off"
+                          onKeyDown={(e) => handleKeyDown(e, index)}
+                          onChange={(e) =>
+                            handleItemSearch(index, e.target.value)
+                          }
+                          onFocus={() =>
+                            row.part_name.length > 1 &&
+                            setActiveSearchIndex(index)
+                          }
+                          onBlur={() =>
+                            setTimeout(() => setActiveSearchIndex(null), 200)
+                          }
+                          placeholder="Search 17,000+ items..."
+                          className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm uppercase font-semibold outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        {activeSearchIndex === index &&
+                          searchResults.length > 0 && (
                             <div
-                              key={item.id}
-                              onMouseEnter={() => setSelectedIndex(i)}
-                              onClick={() => selectItem(index, item)}
-                              className={`px-4 py-3 cursor-pointer border-b border-slate-50 last:border-none flex justify-between items-center transition-colors ${selectedIndex === i ? "bg-blue-600 text-white" : "hover:bg-blue-50 text-slate-800"}`}
+                              ref={dropdownRef}
+                              onMouseDown={(e) => e.preventDefault()}
+                              className="absolute z-[100] left-0 right-0 mt-1 bg-white border border-slate-200 shadow-xl rounded-lg max-h-60 overflow-y-auto"
                             >
-                              <div className="flex-1">
+                              {searchResults.map((item, i) => (
                                 <div
-                                  className={`text-sm font-bold uppercase ${selectedIndex === i ? "text-white" : "text-slate-800"}`}
+                                  key={item.id}
+                                  onMouseEnter={() => setSelectedIndex(i)}
+                                  onClick={() => selectItem(index, item)}
+                                  className={`px-4 py-3 cursor-pointer border-b border-slate-50 last:border-none flex justify-between items-center transition-colors ${selectedIndex === i ? "bg-blue-600 text-white" : "hover:bg-blue-50 text-slate-800"}`}
                                 >
-                                  {item.part_name}
+                                  <div className="flex-1">
+                                    <div
+                                      className={`text-sm font-bold uppercase ${selectedIndex === i ? "text-white" : "text-slate-800"}`}
+                                    >
+                                      {item.part_name}
+                                    </div>
+                                    <div
+                                      className={`text-[10px] font-bold ${selectedIndex === i ? "text-blue-100" : "text-slate-400"}`}
+                                    >
+                                      STOCK: {item.quantity} PCS
+                                    </div>
+                                  </div>
+                                  <div
+                                    className={`text-sm font-mono font-bold ${selectedIndex === i ? "text-white" : "text-blue-600"}`}
+                                  >
+                                    ${Number(item.selling_price).toFixed(2)}
+                                  </div>
                                 </div>
-                                <div
-                                  className={`text-[10px] font-bold ${selectedIndex === i ? "text-blue-100" : "text-slate-400"}`}
-                                >
-                                  STOCK: {item.quantity} PCS
-                                </div>
-                              </div>
-                              <div
-                                className={`text-sm font-mono font-bold ${selectedIndex === i ? "text-white" : "text-blue-600"}`}
-                              >
-                                ${Number(item.selling_price).toFixed(2)}
-                              </div>
+                              ))}
                             </div>
-                          ))}
-                        </div>
-                      )}
-                  </div>
-                </td>
-                <td className="px-6 py-4 text-center">
-                  <input
-                    ref={(el) => {
-                      qtyRefs.current[index] = el;
-                    }}
-                    type="number"
-                    value={row.quantity}
-                    onChange={(e) => {
-                      const newRows = [...rows];
-                      newRows[index].quantity = Number(e.target.value);
-                      setRows(newRows);
-                    }}
-                    className="w-16 p-2 bg-white border border-slate-200 rounded text-center font-bold outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </td>
-                <td className="px-6 py-4 text-center">
-                  <div
-                    className={`flex items-center gap-1 p-2 rounded border ${row.part_id && row.selling_price < row.cost_price ? "bg-red-50 border-red-300" : "bg-white border-slate-200"}`}
-                  >
-                    <span className="text-slate-400 text-xs">$</span>
-                    <input
-                      ref={(el) => {
-                        priceRefs.current[index] = el;
-                      }}
-                      type="number"
-                      value={row.selling_price}
-                      onChange={(e) => {
-                        const newRows = [...rows];
-                        newRows[index].selling_price = Number(e.target.value);
-                        setRows(newRows);
-                      }}
-                      className="w-20 outline-none font-mono font-bold text-slate-700 bg-transparent focus:ring-2 focus:ring-blue-500 rounded px-1"
-                    />
-                  </div>
-                </td>
-                <td className="px-6 py-4 text-right text-sm font-bold text-slate-800 font-mono">
-                  ${(row.selling_price * row.quantity).toFixed(2)}
-                </td>
-                <td className="px-6 py-4 text-center">
-                  <button
-                    onClick={() => handleClearRow(index)}
-                    className="text-slate-400 hover:text-red-500 transition-colors"
-                  >
-                    <Trash2 size={18} />
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <button
-          onClick={addRow}
-          className="w-full py-4 bg-slate-50 text-slate-500 hover:text-blue-600 hover:bg-blue-50 border-t border-slate-200 transition-all flex items-center justify-center gap-2 font-bold text-sm"
-        >
-          <Plus size={18} /> ADD LINE ITEM
-        </button>
-      </div>
+                          )}
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 text-center">
+                      <input
+                        ref={(el) => {
+                          qtyRefs.current[index] = el;
+                        }}
+                        type="number"
+                        value={row.quantity}
+                        onChange={(e) => {
+                          const newRows = [...rows];
+                          newRows[index].quantity = Number(e.target.value);
+                          setRows(newRows);
+                        }}
+                        className="w-16 p-2 bg-white border border-slate-200 rounded text-center font-bold outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </td>
+                    <td className="px-6 py-4 text-center">
+                      <div
+                        className={`flex items-center gap-1 p-2 rounded border ${row.part_id && row.selling_price < row.cost_price ? "bg-red-50 border-red-300" : "bg-white border-slate-200"}`}
+                      >
+                        <span className="text-slate-400 text-xs">$</span>
+                        <input
+                          ref={(el) => {
+                            priceRefs.current[index] = el;
+                          }}
+                          type="number"
+                          value={row.selling_price}
+                          onChange={(e) => {
+                            const newRows = [...rows];
+                            newRows[index].selling_price = Number(
+                              e.target.value,
+                            );
+                            setRows(newRows);
+                          }}
+                          className="w-20 outline-none font-mono font-bold text-slate-700 bg-transparent focus:ring-2 focus:ring-blue-500 rounded px-1"
+                        />
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 text-right text-sm font-bold text-slate-800 font-mono">
+                      ${(row.selling_price * row.quantity).toFixed(2)}
+                    </td>
+                    <td className="px-6 py-4 text-center">
+                      <button
+                        onClick={() => handleClearRow(index)}
+                        className="text-slate-400 hover:text-red-500 transition-colors"
+                      >
+                        <Trash2 size={18} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <button
+              onClick={addRow}
+              className="w-full py-4 bg-slate-50 text-slate-500 hover:text-blue-600 hover:bg-blue-50 border-t border-slate-200 transition-all flex items-center justify-center gap-2 font-bold text-sm"
+            >
+              <Plus size={18} /> ADD LINE ITEM
+            </button>
+          </div>
 
-      <div className="sticky bottom-0 z-20 mt-8 flex justify-between items-start gap-8 bg-slate-50/95 py-4 backdrop-blur border-t border-slate-200">
-        <div className="flex-1 grid grid-cols-3 gap-4">
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-            <div className="flex items-center gap-2 text-slate-400 mb-2">
-              <Percent size={14} />
-              <span className="text-[10px] font-bold uppercase">Discount</span>
-            </div>
-            <input
-              type="number"
-              className="w-full text-lg font-bold outline-none"
-              onChange={(e) => setDiscount(Number(e.target.value))}
-              placeholder="0.00"
-            />
-          </div>
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-            <div className="flex items-center gap-2 text-slate-400 mb-2">
-              <Truck size={14} />
-              <span className="text-[10px] font-bold uppercase">Delivery</span>
-            </div>
-            <input
-              type="number"
-              className="w-full text-lg font-bold outline-none"
-              onChange={(e) => setDelivery(Number(e.target.value))}
-              placeholder="0.00"
-            />
-          </div>
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-            <div className="flex items-center gap-2 text-slate-400 mb-2">
-              <AlertTriangle size={14} />
-              <span className="text-[10px] font-bold uppercase">Tax (%)</span>
-            </div>
-            <input
-              type="number"
-              className="w-full text-lg font-bold outline-none"
-              onChange={(e) => setTaxRate(Number(e.target.value) / 100)}
-              placeholder="0"
-            />
-          </div>
-        </div>
-
-        <div className="w-80 space-y-4">
-          {hasLoss && (
-            <div className="bg-red-50 border border-red-200 text-red-600 p-4 rounded-xl flex items-center gap-3 animate-pulse">
-              <AlertTriangle size={20} />
-              <div className="text-xs font-bold leading-tight uppercase">
-                Critical: Selling below cost price!
+          <div className="sticky bottom-0 z-20 mt-8 flex justify-between items-start gap-8 bg-slate-50/95 py-4 backdrop-blur border-t border-slate-200">
+            <div className="flex-1 grid grid-cols-3 gap-4">
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                <div className="flex items-center gap-2 text-slate-400 mb-2">
+                  <Percent size={14} />
+                  <span className="text-[10px] font-bold uppercase">
+                    Discount
+                  </span>
+                </div>
+                <input
+                  type="number"
+                  className="w-full text-lg font-bold outline-none"
+                  onChange={(e) => setDiscount(Number(e.target.value))}
+                  placeholder="0.00"
+                />
+              </div>
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                <div className="flex items-center gap-2 text-slate-400 mb-2">
+                  <Truck size={14} />
+                  <span className="text-[10px] font-bold uppercase">
+                    Delivery
+                  </span>
+                </div>
+                <input
+                  type="number"
+                  className="w-full text-lg font-bold outline-none"
+                  onChange={(e) => setDelivery(Number(e.target.value))}
+                  placeholder="0.00"
+                />
+              </div>
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                <div className="flex items-center gap-2 text-slate-400 mb-2">
+                  <AlertTriangle size={14} />
+                  <span className="text-[10px] font-bold uppercase">
+                    Tax (%)
+                  </span>
+                </div>
+                <input
+                  type="number"
+                  className="w-full text-lg font-bold outline-none"
+                  onChange={(e) => setTaxRate(Number(e.target.value) / 100)}
+                  placeholder="0"
+                />
               </div>
             </div>
-          )}
-          <button
-            onClick={handleCompleteSale}
-            disabled={hasLoss || rows.every((r) => !r.part_id) || blockedBySerial}
-            className={`w-full py-4 rounded-xl font-bold shadow-lg transition-all flex items-center justify-center gap-2 ${hasLoss || rows.every((r) => !r.part_id) || blockedBySerial ? "bg-slate-300 text-slate-500 cursor-not-allowed" : "bg-blue-600 text-white hover:bg-blue-700"}`}
-          >
-            <ShoppingCart size={20} /> SEND TO CASHIER
-          </button>
-          <button
-            onClick={handleDraftSale}
-            disabled={hasLoss || rows.every((r) => !r.part_id) || blockedBySerial}
-            className={`w-full py-3 rounded-xl font-bold shadow-sm transition-all flex items-center justify-center gap-2 ${hasLoss || rows.every((r) => !r.part_id) || blockedBySerial ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-white text-blue-600 border border-blue-200 hover:bg-blue-50"}`}
-          >
-            <Save size={18} /> DRAFT
-          </button>
-        </div>
-      </div>
+
+            <div className="w-80 space-y-4">
+              {hasLoss && (
+                <div className="bg-red-50 border border-red-200 text-red-600 p-4 rounded-xl flex items-center gap-3 animate-pulse">
+                  <AlertTriangle size={20} />
+                  <div className="text-xs font-bold leading-tight uppercase">
+                    Critical: Selling below cost price!
+                  </div>
+                </div>
+              )}
+              <button
+                onClick={handleCompleteSale}
+                disabled={
+                  hasLoss ||
+                  rows.every((r) => !r.part_id) ||
+                  blockedBySerial ||
+                  blockedByDept
+                }
+                className={`w-full py-4 rounded-xl font-bold shadow-lg transition-all flex items-center justify-center gap-2 ${hasLoss || rows.every((r) => !r.part_id) || blockedBySerial || blockedByDept ? "bg-slate-300 text-slate-500 cursor-not-allowed" : "bg-blue-600 text-white hover:bg-blue-700"}`}
+              >
+                <ShoppingCart size={20} /> SEND TO CASHIER
+              </button>
+              <button
+                onClick={handleDraftSale}
+                disabled={
+                  hasLoss ||
+                  rows.every((r) => !r.part_id) ||
+                  blockedBySerial ||
+                  blockedByDept
+                }
+                className={`w-full py-3 rounded-xl font-bold shadow-sm transition-all flex items-center justify-center gap-2 ${hasLoss || rows.every((r) => !r.part_id) || blockedBySerial || blockedByDept ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-white text-blue-600 border border-blue-200 hover:bg-blue-50"}`}
+              >
+                <Save size={18} /> DRAFT
+              </button>
+            </div>
+          </div>
         </>
       )}
 
@@ -763,7 +797,10 @@ function DraftCashSalesPanel({
     load();
   }, [refreshKey, departmentId]);
 
-  const postAction = async (sale: CashSaleRecord, action: "pay" | "unpaid" | "return") => {
+  const postAction = async (
+    sale: CashSaleRecord,
+    action: "pay" | "unpaid" | "return",
+  ) => {
     const label =
       action === "pay"
         ? "mark this draft as paid"
@@ -803,7 +840,10 @@ function DraftCashSalesPanel({
     }
   };
 
-  const draftTotal = sales.reduce((sum, sale) => sum + Number(sale.final_total || 0), 0);
+  const draftTotal = sales.reduce(
+    (sum, sale) => sum + Number(sale.final_total || 0),
+    0,
+  );
   const paidTotal = sales
     .filter((sale) => ["paid", "partially_returned"].includes(sale.status))
     .reduce(
@@ -917,15 +957,16 @@ function DraftCashSalesPanel({
                   </td>
                   <td className="px-5 py-3">
                     <div className="flex justify-end gap-2">
-                      {canApproveCash && ["draft", "unpaid"].includes(sale.status) && (
-                        <button
-                          disabled={postingId === sale.id}
-                          onClick={() => postAction(sale, "pay")}
-                          className="rounded-lg bg-green-600 px-3 py-2 text-[10px] font-bold uppercase text-white hover:bg-green-700 disabled:opacity-50"
-                        >
-                          <CheckCircle size={13} className="inline" /> Paid
-                        </button>
-                      )}
+                      {canApproveCash &&
+                        ["draft", "unpaid"].includes(sale.status) && (
+                          <button
+                            disabled={postingId === sale.id}
+                            onClick={() => postAction(sale, "pay")}
+                            className="rounded-lg bg-green-600 px-3 py-2 text-[10px] font-bold uppercase text-white hover:bg-green-700 disabled:opacity-50"
+                          >
+                            <CheckCircle size={13} className="inline" /> Paid
+                          </button>
+                        )}
                       {sale.status === "draft" && (
                         <button
                           disabled={postingId === sale.id}
@@ -1046,7 +1087,8 @@ function CashReturnsPanel({
     const next: Record<number, string> = {};
     for (const item of selectedItems) {
       const itemId = Number(item.id || 0);
-      if (itemId && returnable(item) > 0) next[itemId] = String(returnable(item));
+      if (itemId && returnable(item) > 0)
+        next[itemId] = String(returnable(item));
     }
     setReturnQtys(next);
   };
@@ -1058,18 +1100,21 @@ function CashReturnsPanel({
     }
     setPosting(true);
     try {
-      const res = await authFetch(`${API_BASE_URL}/api/cash-sales/${selected.id}/return`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          return_date: returnDate,
-          notes,
-          items: returnLines.map((line) => ({
-            sale_item_id: line.itemId,
-            quantity: line.quantity,
-          })),
-        }),
-      });
+      const res = await authFetch(
+        `${API_BASE_URL}/api/cash-sales/${selected.id}/return`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            return_date: returnDate,
+            notes,
+            items: returnLines.map((line) => ({
+              sale_item_id: line.itemId,
+              quantity: line.quantity,
+            })),
+          }),
+        },
+      );
       const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || "Cash return failed");
       toast.success(
@@ -1098,7 +1143,10 @@ function CashReturnsPanel({
             Search Cash Sale
           </p>
           <div className="relative">
-            <Search size={15} className="absolute left-3 top-3.5 text-slate-400" />
+            <Search
+              size={15}
+              className="absolute left-3 top-3.5 text-slate-400"
+            />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -1186,7 +1234,8 @@ function CashReturnsPanel({
                     <StatusBadge status={selected.status} />
                   </div>
                   <p className="mt-1 text-xs font-bold uppercase tracking-wider text-slate-500">
-                    {selected.customer_name} / {selected.sale_date?.slice(0, 10)}
+                    {selected.customer_name} /{" "}
+                    {selected.sale_date?.slice(0, 10)}
                   </p>
                   {showDepartment && (
                     <div className="mt-2">
@@ -1237,12 +1286,24 @@ function CashReturnsPanel({
                 <table className="w-full text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50">
                     <tr className="text-[10px] uppercase tracking-wider text-slate-400">
-                      <th className="px-4 py-3 text-left font-extrabold">Item</th>
-                      <th className="px-4 py-3 text-right font-extrabold">Sold</th>
-                      <th className="px-4 py-3 text-right font-extrabold">Returned</th>
-                      <th className="px-4 py-3 text-right font-extrabold">Returnable</th>
-                      <th className="px-4 py-3 text-right font-extrabold">Unit</th>
-                      <th className="px-4 py-3 text-right font-extrabold">Return Qty</th>
+                      <th className="px-4 py-3 text-left font-extrabold">
+                        Item
+                      </th>
+                      <th className="px-4 py-3 text-right font-extrabold">
+                        Sold
+                      </th>
+                      <th className="px-4 py-3 text-right font-extrabold">
+                        Returned
+                      </th>
+                      <th className="px-4 py-3 text-right font-extrabold">
+                        Returnable
+                      </th>
+                      <th className="px-4 py-3 text-right font-extrabold">
+                        Unit
+                      </th>
+                      <th className="px-4 py-3 text-right font-extrabold">
+                        Return Qty
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1254,7 +1315,9 @@ function CashReturnsPanel({
                           <td className="px-4 py-3 text-xs font-extrabold uppercase text-slate-800">
                             {item.part_name}
                           </td>
-                          <td className="px-4 py-3 text-right font-mono">{item.quantity}</td>
+                          <td className="px-4 py-3 text-right font-mono">
+                            {item.quantity}
+                          </td>
                           <td className="px-4 py-3 text-right font-mono text-amber-600">
                             {Number(item.returned_quantity || 0)}
                           </td>

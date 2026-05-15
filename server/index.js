@@ -2062,7 +2062,9 @@ app.get("/api/cash-sales", requireAuth, async (req, res) => {
         `COALESCE(cs.status, 'paid') IN ('paid', 'partially_returned')`,
       );
     } else if (status === "draft") {
-      conditions.push(`COALESCE(cs.draft_origin, false) = true`);
+      conditions.push(
+        `COALESCE(cs.draft_origin, false) = true AND COALESCE(cs.status, 'paid') IN ('draft', 'unpaid')`,
+      );
     } else if (status && status !== "all") {
       values.push(status);
       conditions.push(`COALESCE(cs.status, 'paid') = $${values.length}`);

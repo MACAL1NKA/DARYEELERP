@@ -39,7 +39,9 @@ export function useDepartmentFilter(options: UseDepartmentFilterOptions = {}) {
     const types = options.types || [];
     return departments
       .filter((department) => department.is_active !== false)
-      .filter((department) => types.length === 0 || types.includes(department.type))
+      .filter(
+        (department) => types.length === 0 || types.includes(department.type),
+      )
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [departments, typeKey]);
 
@@ -50,6 +52,14 @@ export function useDepartmentFilter(options: UseDepartmentFilterOptions = {}) {
     ) {
       setValue("all");
     }
+    // When all is not allowed and no dept is selected yet, pick the first one
+    if (
+      !options.defaultValue &&
+      value === "all" &&
+      filteredDepartments.length > 0
+    ) {
+      // leave as "all" — caller decides via allowAll prop whether to force selection
+    }
   }, [filteredDepartments, value]);
 
   return {
@@ -59,8 +69,9 @@ export function useDepartmentFilter(options: UseDepartmentFilterOptions = {}) {
     setValue,
     queryValue: isManagement && value !== "all" ? value : "",
     selectedDepartment:
-      filteredDepartments.find((department) => String(department.id) === value) ||
-      null,
+      filteredDepartments.find(
+        (department) => String(department.id) === value,
+      ) || null,
     reloadDepartments: loadDepartments,
   };
 }
@@ -73,6 +84,7 @@ export function DepartmentFilter({
   allLabel = "All Departments",
   className = "",
   compact = false,
+  allowAll = true,
 }: {
   departments: Department[];
   value: DepartmentFilterValue;
@@ -81,6 +93,7 @@ export function DepartmentFilter({
   allLabel?: string;
   className?: string;
   compact?: boolean;
+  allowAll?: boolean;
 }) {
   return (
     <label
@@ -104,7 +117,13 @@ export function DepartmentFilter({
           onChange={(event) => onChange(event.target.value)}
           className="mt-0.5 w-full bg-transparent text-xs font-extrabold text-slate-700 outline-none"
         >
-          <option value="all">{allLabel}</option>
+          <option value="all" disabled={!allowAll} hidden={!allowAll}>
+            {allowAll
+              ? allLabel
+              : departments.length > 0
+                ? "Select department…"
+                : "No departments"}
+          </option>
           {departments.map((department) => (
             <option key={department.id} value={department.id}>
               {department.name} ({department.type})
