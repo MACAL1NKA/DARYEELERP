@@ -7153,22 +7153,23 @@ app.get("/api/transfers", requireAuth, async (req, res) => {
   try {
     const values = [];
     const conditions = [];
-    req.isManagement =
-      decoded.role === "admin" ||
-      (decoded.department_type === "management" && decoded.role === "manager");
-    // Admin / management can see all transfers
-    // Normal department users can see transfers where they are sender or receiver
-    if (!req.isManagement) {
+
+    const canSeeAllTransfers =
+      req.isManagement ||
+      req.user?.role === "admin" ||
+      req.user?.role === "manager";
+
+    if (!canSeeAllTransfers) {
       if (!req.user.department_id) return res.json([]);
 
       values.push(req.user.department_id);
       conditions.push(`
-        (
-          t.from_department_id = $${values.length}
-          OR t.to_department_id = $${values.length}
-          OR t.requested_by_department_id = $${values.length}
-        )
-      `);
+    (
+      t.from_department_id = $${values.length}
+      OR t.to_department_id = $${values.length}
+      OR t.requested_by_department_id = $${values.length}
+    )
+  `);
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
