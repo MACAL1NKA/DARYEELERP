@@ -7153,7 +7153,9 @@ app.get("/api/transfers", requireAuth, async (req, res) => {
   try {
     const values = [];
     const conditions = [];
-
+    req.isManagement =
+      decoded.role === "admin" ||
+      (decoded.department_type === "management" && decoded.role === "manager");
     // Admin / management can see all transfers
     // Normal department users can see transfers where they are sender or receiver
     if (!req.isManagement) {
