@@ -2445,6 +2445,10 @@ function TransfersTab({
 }) {
   const { user, isManagement } = useAuth();
   const myDeptId = user?.department_id ?? null;
+  const canSeeAllTransfers =
+    isManagement ||
+    user?.role === "admin" ||
+    user?.department?.type === "management";
 
   // ── Segregate by role ──────────────────────────────────────────
 
@@ -2452,7 +2456,7 @@ function TransfersTab({
   const incomingRequests = transfers.filter(
     (t) =>
       t.status === "requested" &&
-      (isManagement || Number(t.from_department_id) === Number(myDeptId)),
+      (canSeeAllTransfers || Number(t.from_department_id) === Number(myDeptId)),
   );
 
   // Receiver department → waiting for source approval
@@ -2467,7 +2471,7 @@ function TransfersTab({
   const pendingReceipts = transfers.filter(
     (t) =>
       t.status === "in_transit" &&
-      (isManagement || Number(t.to_department_id) === Number(myDeptId)),
+      (canSeeAllTransfers || Number(t.to_department_id) === Number(myDeptId)),
   );
 
   // Sender department → already dispatched
@@ -2485,7 +2489,7 @@ function TransfersTab({
   const done = transfers.filter(
     (t) =>
       ["received", "cancelled", "rejected"].includes(t.status) &&
-      (isManagement ||
+      (canSeeAllTransfers ||
         Number(t.from_department_id) === Number(myDeptId) ||
         Number(t.to_department_id) === Number(myDeptId)),
   );
@@ -2676,7 +2680,7 @@ function TransfersTab({
             {pendingReceipts.map((t) => {
               // Only the DESTINATION dept (or management) can confirm receipt
               const canConfirm =
-                isManagement ||
+                canSeeAllTransfers ||
                 t.to_department_id === myDeptId ||
                 t.requested_by_department_id === myDeptId;
               return renderTransferCard(
@@ -2690,7 +2694,7 @@ function TransfersTab({
                       <CheckCircle2 size={13} /> Confirm Receipt
                     </button>
                   )}
-                  {isManagement && (
+                  {canSeeAllTransfers && (
                     <button
                       onClick={() => onCancelTransfer(t.id)}
                       className="px-3 py-1.5 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-bold hover:bg-red-100 flex items-center gap-1"

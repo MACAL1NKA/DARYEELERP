@@ -7157,7 +7157,8 @@ app.get("/api/transfers", requireAuth, async (req, res) => {
     const canSeeAllTransfers =
       req.isManagement ||
       req.user?.role === "admin" ||
-      req.user?.role === "manager";
+      req.user?.role === "manager" ||
+      req.user?.department_type === "management";
 
     if (!canSeeAllTransfers) {
       if (!req.user.department_id) return res.json([]);
