@@ -7151,18 +7151,32 @@ app.post("/api/purchases", requireAuth, async (req, res) => {
 
 app.get("/api/transfers", requireAuth, async (req, res) => {
   try {
-    const locationIds = await scopedLocationIds(pool, req);
     const values = [];
-    const where = locationIds?.length
-      ? "WHERE t.from_location_id = ANY($1::int[]) OR t.to_location_id = ANY($1::int[])"
-      : "";
-    if (locationIds?.length) values.push(locationIds);
+    const conditions = [];
+
+    // Admin / management can see all transfers
+    // Normal department users can see transfers where they are sender or receiver
+    if (!req.isManagement) {
+      if (!req.user.department_id) return res.json([]);
+
+      values.push(req.user.department_id);
+      conditions.push(`
+        (
+          t.from_department_id = $${values.length}
+          OR t.to_department_id = $${values.length}
+          OR t.requested_by_department_id = $${values.length}
+        )
+      `);
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+
     const { rows } = await pool.query(
       `
       SELECT
         t.id,
-        fl.name           AS from_location,
-        tl.name           AS to_location,
+        fl.name AS from_location,
+        tl.name AS to_location,
         t.from_location_id,
         t.to_location_id,
         inv.part_name,
@@ -7176,31 +7190,47 @@ app.get("/api/transfers", requireAuth, async (req, res) => {
         t.updated_at,
         t.unit_cost,
         t.transfer_amount,
+
         t.from_department_id,
         fd.name AS from_department_name,
+
         t.to_department_id,
         td.name AS to_department_name,
+
         t.requested_by_department_id,
         rd.name AS requested_by_department_name,
+
         t.approved_quantity,
         t.approved_by,
         t.approved_at,
         t.rejected_by,
         t.rejected_at,
-        t.confirmed_at
+        t.confirmed_at,
+
+        au.full_name AS approved_by_name,
+        ru.full_name AS rejected_by_name,
+        cu.full_name AS confirmed_by_name
+
       FROM transfers t
-      JOIN locations fl  ON fl.id  = t.from_location_id
-      JOIN locations tl  ON tl.id  = t.to_location_id
+      JOIN locations fl ON fl.id = t.from_location_id
+      JOIN locations tl ON tl.id = t.to_location_id
       JOIN inventory inv ON inv.id = t.part_id
+
       LEFT JOIN departments fd ON fd.id = t.from_department_id
       LEFT JOIN departments td ON td.id = t.to_department_id
       LEFT JOIN departments rd ON rd.id = t.requested_by_department_id
+
+      LEFT JOIN users au ON au.id = t.approved_by
+      LEFT JOIN users ru ON ru.id = t.rejected_by
+      LEFT JOIN users cu ON cu.id = t.confirmed_by
+
       ${where}
       ORDER BY t.created_at DESC
       LIMIT 200
-    `,
+      `,
       values,
     );
+
     res.json(rows);
   } catch (err) {
     console.error("transfers GET:", err);

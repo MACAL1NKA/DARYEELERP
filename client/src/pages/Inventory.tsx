@@ -2447,37 +2447,51 @@ function TransfersTab({
   const myDeptId = user?.department_id ?? null;
 
   // ── Segregate by role ──────────────────────────────────────────
-  // Incoming requests: I am the SOURCE dept — need to approve/reject
+
+  // Source department → must approve/reject
   const incomingRequests = transfers.filter(
     (t) =>
       t.status === "requested" &&
-      (isManagement || t.from_department_id === myDeptId),
+      (isManagement || Number(t.from_department_id) === Number(myDeptId)),
   );
 
-  // Outgoing requests: I submitted the request — waiting for source to act
+  // Receiver department → waiting for source approval
   const outgoingRequests = transfers.filter(
     (t) =>
       t.status === "requested" &&
       !isManagement &&
-      t.requested_by_department_id === myDeptId,
+      Number(t.to_department_id) === Number(myDeptId),
   );
 
-  // In transit: approved, waiting for RECEIVING dept to confirm
-  const inTransit = transfers.filter((t) => t.status === "in_transit");
+  // Receiver department → can confirm receipt
+  const pendingReceipts = transfers.filter(
+    (t) =>
+      t.status === "in_transit" &&
+      (isManagement || Number(t.to_department_id) === Number(myDeptId)),
+  );
 
-  // Pending (own-dept / management, no approval needed)
+  // Sender department → already dispatched
+  const sentTransfers = transfers.filter(
+    (t) =>
+      t.status === "in_transit" &&
+      !isManagement &&
+      Number(t.from_department_id) === Number(myDeptId),
+  );
+
+  // Own department direct transfers
   const pendingOwn = transfers.filter((t) => t.status === "pending");
 
   // History
   const done = transfers.filter(
     (t) =>
-      t.status === "received" ||
-      t.status === "cancelled" ||
-      t.status === "rejected",
+      ["received", "cancelled", "rejected"].includes(t.status) &&
+      (isManagement ||
+        Number(t.from_department_id) === Number(myDeptId) ||
+        Number(t.to_department_id) === Number(myDeptId)),
   );
 
-  // const pendingCount =
-  // incomingRequests.length + inTransit.length + pendingOwn.length;
+  //const pendingCount =
+  // incomingRequests.length + outgoingRequests.length + pendingReceipts.length;
 
   if (loading) return <Spinner text="Loading transfers…" />;
 
@@ -2566,7 +2580,7 @@ function TransfersTab({
       </div>
 
       {/* Alert: items needing action */}
-      {(incomingRequests.length > 0 || inTransit.length > 0) && (
+      {(incomingRequests.length > 0 || pendingReceipts.length > 0) && (
         <div className="flex items-center gap-3 bg-amber-50 border border-amber-200 px-4 py-3 rounded-xl">
           <AlertTriangle size={16} className="text-amber-600 flex-shrink-0" />
           <p className="text-sm text-amber-800 font-medium">
@@ -2578,15 +2592,33 @@ function TransfersTab({
                 awaiting your approval.{" "}
               </span>
             )}
-            {inTransit.length > 0 && (
+            {pendingReceipts.length > 0 && (
               <span>
                 <span className="font-bold">
-                  {inTransit.length} transfer(s)
+                  {pendingReceipts.length} transfer(s)
                 </span>{" "}
                 in transit — confirm receipt when goods arrive.
               </span>
             )}
           </p>
+        </div>
+      )}
+      {sentTransfers.length > 0 && (
+        <div>
+          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-3">
+            Sent Transfers
+          </p>
+
+          <div className="space-y-3">
+            {sentTransfers.map((t) =>
+              renderTransferCard(
+                t,
+                <span className="text-xs font-bold text-blue-600">
+                  Waiting for receiver confirmation
+                </span>,
+              ),
+            )}
+          </div>
         </div>
       )}
 
@@ -2635,13 +2667,13 @@ function TransfersTab({
       )}
 
       {/* ── SECTION 3: In Transit (receiving dept confirms) ── */}
-      {inTransit.length > 0 && (
+      {pendingReceipts.length > 0 && (
         <div>
           <p className="text-[10px] font-bold text-blue-600 uppercase tracking-wider mb-3">
-            In Transit — Confirm Receipt ({inTransit.length})
+            In Transit — Confirm Receipt ({pendingReceipts.length})
           </p>
           <div className="space-y-2">
-            {inTransit.map((t) => {
+            {pendingReceipts.map((t) => {
               // Only the DESTINATION dept (or management) can confirm receipt
               const canConfirm =
                 isManagement ||
@@ -3749,7 +3781,7 @@ export default function Inventory() {
       if (!res.ok) throw new Error(json.error || "Failed to create transfer");
       setTransfers((prev) => [json, ...prev]);
       fetchInventory(searchTerm);
-      showToast("Transfer created — stock debited from source");
+      showToast("Transfer request created successfully");
       setShowTransferModal(false);
     } catch (e: any) {
       showToast(e.message || "Failed to create transfer", "error");
@@ -3913,9 +3945,22 @@ export default function Inventory() {
   };
 
   // ── Badge counts ─────────────────────────────────────────────
-  const pendingTransfers = transfers.filter(
-    (t) => t.status === "in_transit" || t.status === "requested",
-  ).length;
+  const myDeptId = user?.department_id ?? null;
+
+  const pendingTransfers = transfers
+    .filter(
+      (t) =>
+        t.status === "requested" ||
+        t.status === "in_transit" ||
+        t.status === "pending",
+    )
+    .filter(
+      (t) =>
+        isManagement ||
+        Number(t.from_department_id) === Number(myDeptId) ||
+        Number(t.to_department_id) === Number(myDeptId) ||
+        Number(t.requested_by_department_id) === Number(myDeptId),
+    ).length;
 
   // ═════════════════════════════════════════════════════════════
   // RENDER
