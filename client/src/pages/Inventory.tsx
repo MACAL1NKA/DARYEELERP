@@ -64,6 +64,8 @@ interface Location {
   id: number;
   name: string;
   type: "store" | "shop" | "warehouse";
+  department_id?: number | null;
+  department_name?: string | null;
 }
 
 interface StockLevel {
@@ -81,10 +83,23 @@ interface Transfer {
   to_location: string;
   from_location_id?: number;
   to_location_id?: number;
+  from_department_id?: number | null;
+  from_department_name?: string | null;
+  to_department_id?: number | null;
+  to_department_name?: string | null;
+  requested_by_department_id?: number | null;
+  requested_by_department_name?: string | null;
   part_name: string;
   part_id?: number;
   quantity: number;
-  status: "pending" | "in_transit" | "received" | "cancelled";
+  requested_quantity?: number;
+  status:
+    | "requested"
+    | "pending"
+    | "in_transit"
+    | "received"
+    | "cancelled"
+    | "rejected";
   created_at: string;
   created_by: string;
   notes?: string;
@@ -176,6 +191,8 @@ const STATUS_STYLES: Record<string, string> = {
   in_transit: "bg-blue-100   text-blue-700",
   received: "bg-green-100  text-green-700",
   cancelled: "bg-red-100    text-red-700",
+  rejected: "bg-red-100    text-red-700",
+  requested: "bg-purple-100 text-purple-700",
   paid: "bg-green-100  text-green-700",
   partial: "bg-orange-100 text-orange-700",
   credit: "bg-red-100    text-red-700",
@@ -186,6 +203,8 @@ const STATUS_ICONS: Record<string, ReactElement> = {
   in_transit: <Truck size={11} />,
   received: <CheckCircle2 size={11} />,
   cancelled: <XCircle size={11} />,
+  rejected: <XCircle size={11} />,
+  requested: <Clock size={11} />,
   paid: <CheckCircle2 size={11} />,
   partial: <Clock size={11} />,
   credit: <Banknote size={11} />,
@@ -822,10 +841,11 @@ function TransferModal({
         <div className="flex items-center justify-between p-6 border-b border-slate-200">
           <div>
             <h3 className="font-bold text-slate-800 text-lg">
-              New Internal Transfer
+              New Transfer / Request
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Only items in stock at source location can be transferred
+              Cross-department: requires source approval · Same-department:
+              auto-approved
             </p>
           </div>
           <button
@@ -2358,37 +2378,183 @@ function AlterInventoryTab({
   );
 }
 
+// ── Inline approve-with-qty-edit row ──────────────────────────────
+function ApproveRow({
+  transfer,
+  onApprove,
+  onReject,
+}: {
+  transfer: Transfer;
+  onApprove: (id: number, qty: number) => void;
+  onReject: (id: number) => void;
+}) {
+  const [qty, setQty] = useState(
+    String(transfer.requested_quantity ?? transfer.quantity),
+  );
+  const parsed = Number(qty);
+  const valid =
+    parsed > 0 && parsed <= (transfer.requested_quantity ?? transfer.quantity);
+  return (
+    <div className="flex items-center gap-2 flex-shrink-0">
+      <div className="flex flex-col items-end gap-1">
+        <label className="text-[9px] font-bold uppercase text-slate-400 tracking-wider">
+          Approve Qty
+        </label>
+        <input
+          type="number"
+          min={1}
+          max={transfer.requested_quantity ?? transfer.quantity}
+          value={qty}
+          onChange={(e) => setQty(e.target.value)}
+          className="w-20 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-bold text-slate-700 text-right focus:outline-none focus:ring-2 focus:ring-blue-400"
+        />
+      </div>
+      <button
+        onClick={() => valid && onApprove(transfer.id, parsed)}
+        disabled={!valid}
+        className="px-3 py-1.5 bg-green-600 text-white rounded-lg text-xs font-bold hover:bg-green-700 disabled:opacity-40 flex items-center gap-1"
+      >
+        <CheckCircle2 size={13} /> Approve
+      </button>
+      <button
+        onClick={() => onReject(transfer.id)}
+        className="px-3 py-1.5 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-bold hover:bg-red-100 flex items-center gap-1"
+      >
+        <XCircle size={13} /> Reject
+      </button>
+    </div>
+  );
+}
+
 function TransfersTab({
   transfers,
   loading,
   onNewTransfer,
   onConfirmReceipt,
   onCancelTransfer,
+  onApproveTransfer,
+  onRejectTransfer,
 }: {
   transfers: Transfer[];
   loading: boolean;
   onNewTransfer: () => void;
   onConfirmReceipt: (t: Transfer) => void;
   onCancelTransfer: (id: number) => void;
+  onApproveTransfer: (id: number, qty: number) => void;
+  onRejectTransfer: (id: number) => void;
 }) {
-  const active = transfers.filter(
-    (t) => t.status === "pending" || t.status === "in_transit",
+  const { user, isManagement } = useAuth();
+  const myDeptId = user?.department_id ?? null;
+
+  // ── Segregate by role ──────────────────────────────────────────
+  // Incoming requests: I am the SOURCE dept — need to approve/reject
+  const incomingRequests = transfers.filter(
+    (t) =>
+      t.status === "requested" &&
+      (isManagement || t.from_department_id === myDeptId),
   );
+
+  // Outgoing requests: I submitted the request — waiting for source to act
+  const outgoingRequests = transfers.filter(
+    (t) =>
+      t.status === "requested" &&
+      !isManagement &&
+      t.requested_by_department_id === myDeptId,
+  );
+
+  // In transit: approved, waiting for RECEIVING dept to confirm
+  const inTransit = transfers.filter((t) => t.status === "in_transit");
+
+  // Pending (own-dept / management, no approval needed)
+  const pendingOwn = transfers.filter((t) => t.status === "pending");
+
+  // History
   const done = transfers.filter(
-    (t) => t.status === "received" || t.status === "cancelled",
+    (t) =>
+      t.status === "received" ||
+      t.status === "cancelled" ||
+      t.status === "rejected",
   );
+
+  // const pendingCount =
+  // incomingRequests.length + inTransit.length + pendingOwn.length;
 
   if (loading) return <Spinner text="Loading transfers…" />;
 
+  const renderTransferCard = (t: Transfer, actions: React.ReactNode) => (
+    <div
+      key={t.id}
+      className="bg-white border border-slate-200 rounded-xl p-4 flex items-start gap-4 shadow-sm hover:shadow-md transition-shadow"
+    >
+      <div
+        className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 mt-0.5
+        ${t.status === "in_transit" ? "bg-blue-100" : t.status === "requested" ? "bg-purple-100" : "bg-yellow-100"}`}
+      >
+        <Truck
+          size={18}
+          className={
+            t.status === "in_transit"
+              ? "text-blue-600"
+              : t.status === "requested"
+                ? "text-purple-600"
+                : "text-yellow-600"
+          }
+        />
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2 mb-1 flex-wrap">
+          <span className="text-sm font-bold text-slate-800">
+            {t.part_name}
+          </span>
+          <StatusBadge status={t.status} />
+          {t.status === "requested" && t.requested_by_department_name && (
+            <span className="text-[10px] font-bold uppercase bg-purple-50 text-purple-700 px-2 py-0.5 rounded-full">
+              from {t.requested_by_department_name}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
+          <span className="font-medium text-slate-700">{t.from_location}</span>
+          <span>→</span>
+          <span className="font-medium text-slate-700">{t.to_location}</span>
+          <span className="text-slate-300">·</span>
+          <span className="font-mono font-bold text-slate-700">
+            {t.status === "requested" && t.requested_quantity
+              ? `${t.requested_quantity} PCS requested`
+              : `${t.quantity} PCS`}
+          </span>
+          {t.transfer_amount ? (
+            <span className="font-mono font-bold text-emerald-700">
+              {formatCurrency(Number(t.transfer_amount))}
+            </span>
+          ) : null}
+          <span className="text-slate-300">·</span>
+          <span>{timeAgo(t.created_at)}</span>
+          {t.created_by && (
+            <>
+              <span className="text-slate-300">·</span>
+              <span className="text-slate-400">by {t.created_by}</span>
+            </>
+          )}
+        </div>
+        {t.notes && (
+          <p className="text-[11px] text-slate-400 mt-0.5 italic">{t.notes}</p>
+        )}
+      </div>
+      <div className="flex items-center gap-2 flex-shrink-0">{actions}</div>
+    </div>
+  );
+
   return (
     <div className="space-y-6">
+      {/* Header */}
       <div className="flex items-center justify-between">
         <div>
           <h3 className="font-bold text-slate-800 text-base">
             Internal Transfers
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Only items with stock at source location can be transferred
+            Cross-department transfers require source approval before dispatch
           </p>
         </div>
         <button
@@ -2399,104 +2565,145 @@ function TransfersTab({
         </button>
       </div>
 
-      {active.filter((t) => t.status === "in_transit").length > 0 && (
+      {/* Alert: items needing action */}
+      {(incomingRequests.length > 0 || inTransit.length > 0) && (
         <div className="flex items-center gap-3 bg-amber-50 border border-amber-200 px-4 py-3 rounded-xl">
           <AlertTriangle size={16} className="text-amber-600 flex-shrink-0" />
           <p className="text-sm text-amber-800 font-medium">
-            <span className="font-bold">
-              {active.filter((t) => t.status === "in_transit").length}{" "}
-              transfer(s)
-            </span>{" "}
-            in transit — confirm receipt when goods arrive.
+            {incomingRequests.length > 0 && (
+              <span>
+                <span className="font-bold">
+                  {incomingRequests.length} request(s)
+                </span>{" "}
+                awaiting your approval.{" "}
+              </span>
+            )}
+            {inTransit.length > 0 && (
+              <span>
+                <span className="font-bold">
+                  {inTransit.length} transfer(s)
+                </span>{" "}
+                in transit — confirm receipt when goods arrive.
+              </span>
+            )}
           </p>
         </div>
       )}
 
-      {active.length > 0 && (
+      {/* ── SECTION 1: Incoming requests (source dept approves) ── */}
+      {incomingRequests.length > 0 && (
         <div>
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-3">
-            Active ({active.length})
+          <p className="text-[10px] font-bold text-purple-600 uppercase tracking-wider mb-3 flex items-center gap-2">
+            <AlertCircle size={12} /> Pending Approval — Action Required (
+            {incomingRequests.length})
           </p>
           <div className="space-y-2">
-            {active.map((t) => (
-              <div
-                key={t.id}
-                className="bg-white border border-slate-200 rounded-xl p-4 flex items-center gap-4 shadow-sm hover:shadow-md transition-shadow"
-              >
-                <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0
-                  ${t.status === "in_transit" ? "bg-blue-100" : "bg-yellow-100"}`}
+            {incomingRequests.map((t) =>
+              renderTransferCard(
+                t,
+                <ApproveRow
+                  transfer={t}
+                  onApprove={onApproveTransfer}
+                  onReject={onRejectTransfer}
+                />,
+              ),
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── SECTION 2: My outgoing requests (requesting dept waits) ── */}
+      {outgoingRequests.length > 0 && (
+        <div>
+          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-3">
+            My Requests — Awaiting Source Approval ({outgoingRequests.length})
+          </p>
+          <div className="space-y-2">
+            {outgoingRequests.map((t) =>
+              renderTransferCard(
+                t,
+                <button
+                  onClick={() => onCancelTransfer(t.id)}
+                  className="px-3 py-1.5 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-bold hover:bg-red-100 flex items-center gap-1"
                 >
-                  <Truck
-                    size={18}
-                    className={
-                      t.status === "in_transit"
-                        ? "text-blue-600"
-                        : "text-yellow-600"
-                    }
-                  />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-sm font-bold text-slate-800">
-                      {t.part_name}
-                    </span>
-                    <StatusBadge status={t.status} />
-                  </div>
-                  <div className="flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
-                    <span className="font-medium text-slate-700">
-                      {t.from_location}
-                    </span>
-                    <span>→</span>
-                    <span className="font-medium text-slate-700">
-                      {t.to_location}
-                    </span>
-                    <span className="text-slate-300">·</span>
-                    <span className="font-mono font-bold text-slate-700">
-                      {t.quantity} PCS
-                    </span>
-                    <span className="font-mono font-bold text-emerald-700">
-                      {formatCurrency(Number(t.transfer_amount || 0))}
-                    </span>
-                    <span className="text-slate-300">·</span>
-                    <span>{timeAgo(t.created_at)}</span>
-                    {t.created_by && (
-                      <>
-                        <span className="text-slate-300">·</span>
-                        <span className="text-slate-400">
-                          by {t.created_by}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  {t.notes && (
-                    <p className="text-[11px] text-slate-400 mt-0.5 italic">
-                      {t.notes}
-                    </p>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  {t.status === "in_transit" && (
+                  <XCircle size={13} /> Cancel
+                </button>,
+              ),
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── SECTION 3: In Transit (receiving dept confirms) ── */}
+      {inTransit.length > 0 && (
+        <div>
+          <p className="text-[10px] font-bold text-blue-600 uppercase tracking-wider mb-3">
+            In Transit — Confirm Receipt ({inTransit.length})
+          </p>
+          <div className="space-y-2">
+            {inTransit.map((t) => {
+              // Only the DESTINATION dept (or management) can confirm receipt
+              const canConfirm =
+                isManagement ||
+                t.to_department_id === myDeptId ||
+                t.requested_by_department_id === myDeptId;
+              return renderTransferCard(
+                t,
+                <>
+                  {canConfirm && (
                     <button
                       onClick={() => onConfirmReceipt(t)}
                       className="px-3 py-1.5 bg-green-600 text-white rounded-lg text-xs font-bold hover:bg-green-700 flex items-center gap-1.5"
                     >
-                      <CheckCircle2 size={13} /> Confirm
+                      <CheckCircle2 size={13} /> Confirm Receipt
                     </button>
                   )}
+                  {isManagement && (
+                    <button
+                      onClick={() => onCancelTransfer(t.id)}
+                      className="px-3 py-1.5 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-bold hover:bg-red-100 flex items-center gap-1"
+                    >
+                      <XCircle size={13} /> Cancel
+                    </button>
+                  )}
+                </>,
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── SECTION 4: Own-dept pending (management, no approval flow) ── */}
+      {pendingOwn.length > 0 && (
+        <div>
+          <p className="text-[10px] font-bold text-yellow-600 uppercase tracking-wider mb-3">
+            Pending Dispatch ({pendingOwn.length})
+          </p>
+          <div className="space-y-2">
+            {pendingOwn.map((t) =>
+              renderTransferCard(
+                t,
+                <>
+                  <button
+                    onClick={() => onConfirmReceipt(t)}
+                    className="px-3 py-1.5 bg-green-600 text-white rounded-lg text-xs font-bold hover:bg-green-700 flex items-center gap-1.5"
+                  >
+                    <CheckCircle2 size={13} /> Confirm Receipt
+                  </button>
                   <button
                     onClick={() => onCancelTransfer(t.id)}
                     className="px-3 py-1.5 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-bold hover:bg-red-100 flex items-center gap-1"
                   >
                     <XCircle size={13} /> Cancel
                   </button>
-                </div>
-              </div>
-            ))}
+                </>,
+              ),
+            )}
           </div>
         </div>
       )}
 
+      {/* ── SECTION 5: History ── */}
       {done.length > 0 && (
         <div>
           <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-3">
@@ -2527,9 +2734,11 @@ function TransfersTab({
                   <span className="font-mono font-bold text-slate-600">
                     {t.quantity} PCS
                   </span>
-                  <span className="font-mono font-bold text-emerald-700">
-                    {formatCurrency(Number(t.transfer_amount || 0))}
-                  </span>
+                  {t.transfer_amount ? (
+                    <span className="font-mono font-bold text-emerald-700 ml-1">
+                      {formatCurrency(Number(t.transfer_amount))}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="flex items-center gap-3 flex-shrink-0">
                   <StatusBadge status={t.status} />
@@ -3549,6 +3758,64 @@ export default function Inventory() {
     }
   };
 
+  // Approve a cross-dept request (source dept action) — optionally modify qty
+  const handleApproveTransfer = async (id: number, approvedQty?: number) => {
+    setSubmitting(true);
+    try {
+      const res = await authFetch(
+        `${API_BASE_URL}/api/transfers/${id}/approve`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ approved_quantity: approvedQty }),
+        },
+      );
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to approve transfer");
+      setTransfers((prev) =>
+        prev.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                status: "in_transit",
+                quantity: approvedQty ?? t.quantity,
+              }
+            : t,
+        ),
+      );
+      fetchInventory(searchTerm);
+      showToast("Transfer approved — stock dispatched to destination");
+    } catch (e: any) {
+      showToast(e.message || "Failed to approve", "error");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Reject a cross-dept request (source dept action)
+  const handleRejectTransfer = async (id: number) => {
+    if (!window.confirm("Reject this transfer request?")) return;
+    setSubmitting(true);
+    try {
+      const res = await authFetch(
+        `${API_BASE_URL}/api/transfers/${id}/reject`,
+        {
+          method: "PUT",
+        },
+      );
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to reject");
+      setTransfers((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, status: "rejected" } : t)),
+      );
+      showToast("Transfer request rejected");
+    } catch (e: any) {
+      showToast(e.message || "Failed to reject", "error");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleConfirmReceipt = async (id: number) => {
     setSubmitting(true);
     try {
@@ -3647,7 +3914,7 @@ export default function Inventory() {
 
   // ── Badge counts ─────────────────────────────────────────────
   const pendingTransfers = transfers.filter(
-    (t) => t.status === "in_transit",
+    (t) => t.status === "in_transit" || t.status === "requested",
   ).length;
 
   // ═════════════════════════════════════════════════════════════
@@ -3803,6 +4070,8 @@ export default function Inventory() {
             onNewTransfer={() => setShowTransferModal(true)}
             onConfirmReceipt={(t) => setConfirmTransfer(t)}
             onCancelTransfer={handleCancelTransfer}
+            onApproveTransfer={handleApproveTransfer}
+            onRejectTransfer={handleRejectTransfer}
           />
         )}
 

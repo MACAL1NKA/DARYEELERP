@@ -3971,7 +3971,14 @@ async function ensureInventoryPricingSchema(db = pool) {
       ADD COLUMN IF NOT EXISTS unit_cost DECIMAL(15, 2) NOT NULL DEFAULT 0,
       ADD COLUMN IF NOT EXISTS transfer_amount DECIMAL(15, 2) NOT NULL DEFAULT 0,
       ADD COLUMN IF NOT EXISTS from_department_id INTEGER REFERENCES departments(id),
-      ADD COLUMN IF NOT EXISTS to_department_id INTEGER REFERENCES departments(id)
+      ADD COLUMN IF NOT EXISTS to_department_id INTEGER REFERENCES departments(id),
+      ADD COLUMN IF NOT EXISTS requested_by_department_id INTEGER REFERENCES departments(id),
+      ADD COLUMN IF NOT EXISTS approved_quantity DECIMAL(15, 2),
+      ADD COLUMN IF NOT EXISTS approved_by TEXT,
+      ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS rejected_by TEXT,
+      ADD COLUMN IF NOT EXISTS rejected_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ
   `);
   await db.query(`
     CREATE TABLE IF NOT EXISTS internal_transfer_ledger (
@@ -4706,9 +4713,11 @@ const DEFAULT_CHART_ACCOUNTS = [
   { name: "Bank", type: "assets" },
   { name: "Cheques Receivable", type: "assets" },
   { name: "Accounts Receivable", type: "assets" },
+  { name: "Interdepartment Receivable", type: "assets" },
   { name: "Inventory", type: "assets" },
   { name: "Fixed Assets", type: "assets" },
   { name: "Accounts Payable", type: "liabilities" },
+  { name: "Interdepartment Payable", type: "liabilities" },
   { name: "Tax Payable", type: "liabilities" },
   { name: "Customer Refund Liability", type: "liabilities" },
   { name: "Owner's Equity", type: "equity" },
@@ -7168,11 +7177,24 @@ app.get("/api/transfers", requireAuth, async (req, res) => {
         t.unit_cost,
         t.transfer_amount,
         t.from_department_id,
-        t.to_department_id
+        fd.name AS from_department_name,
+        t.to_department_id,
+        td.name AS to_department_name,
+        t.requested_by_department_id,
+        rd.name AS requested_by_department_name,
+        t.approved_quantity,
+        t.approved_by,
+        t.approved_at,
+        t.rejected_by,
+        t.rejected_at,
+        t.confirmed_at
       FROM transfers t
       JOIN locations fl  ON fl.id  = t.from_location_id
       JOIN locations tl  ON tl.id  = t.to_location_id
       JOIN inventory inv ON inv.id = t.part_id
+      LEFT JOIN departments fd ON fd.id = t.from_department_id
+      LEFT JOIN departments td ON td.id = t.to_department_id
+      LEFT JOIN departments rd ON rd.id = t.requested_by_department_id
       ${where}
       ORDER BY t.created_at DESC
       LIMIT 200
@@ -7234,6 +7256,169 @@ app.get("/api/internal-transfer-ledger", requireAuth, async (req, res) => {
   }
 });
 
+async function transferFullRow(db, transferId) {
+  const { rows } = await db.query(
+    `SELECT
+       t.id,
+       fl.name AS from_location,
+       tl.name AS to_location,
+       t.from_location_id,
+       t.to_location_id,
+       inv.part_name,
+       t.part_id,
+       t.quantity,
+       t.status,
+       t.notes,
+       t.created_by,
+       t.confirmed_by,
+       t.created_at,
+       t.updated_at,
+       t.unit_cost,
+       t.transfer_amount,
+       t.from_department_id,
+       fd.name AS from_department_name,
+       t.to_department_id,
+       td.name AS to_department_name,
+       t.requested_by_department_id,
+       rd.name AS requested_by_department_name,
+       t.approved_quantity,
+       t.approved_by,
+       t.approved_at,
+       t.rejected_by,
+       t.rejected_at,
+       t.confirmed_at
+     FROM transfers t
+     JOIN locations fl ON fl.id = t.from_location_id
+     JOIN locations tl ON tl.id = t.to_location_id
+     JOIN inventory inv ON inv.id = t.part_id
+     LEFT JOIN departments fd ON fd.id = t.from_department_id
+     LEFT JOIN departments td ON td.id = t.to_department_id
+     LEFT JOIN departments rd ON rd.id = t.requested_by_department_id
+     WHERE t.id = $1`,
+    [transferId],
+  );
+  return rows[0] || null;
+}
+
+async function resolveTransferDepartments(db, fromLocationId, toLocationId) {
+  await ensureDepartmentLocationTable(db);
+  const { rows } = await db.query(
+    `SELECT
+       MAX(CASE WHEN dl.location_id = $1 THEN dl.department_id END) AS from_department_id,
+       MAX(CASE WHEN dl.location_id = $2 THEN dl.department_id END) AS to_department_id
+     FROM department_locations dl
+     WHERE dl.location_id IN ($1, $2)`,
+    [fromLocationId, toLocationId],
+  );
+  return {
+    fromDepartmentId: rows[0]?.from_department_id || null,
+    toDepartmentId: rows[0]?.to_department_id || null,
+  };
+}
+
+async function deductTransferStock(client, transfer, quantity, performedBy) {
+  const qty = positiveQuantity(quantity);
+  const sourceStockRes = await client.query(
+    `SELECT quantity
+     FROM stock_levels
+     WHERE part_id = $1 AND location_id = $2
+     FOR UPDATE`,
+    [transfer.part_id, transfer.from_location_id],
+  );
+  const sourceQty = Number(sourceStockRes.rows[0]?.quantity || 0);
+  if (sourceQty < qty) {
+    throw httpError(
+      409,
+      `Insufficient source location stock. Available: ${sourceQty}`,
+    );
+  }
+
+  const globalStockRes = await client.query(
+    `SELECT quantity, part_name
+     FROM inventory
+     WHERE id = $1
+     FOR UPDATE`,
+    [transfer.part_id],
+  );
+  if (!globalStockRes.rows.length) throw httpError(404, "Part not found");
+  const globalQty = Number(globalStockRes.rows[0].quantity || 0);
+  if (globalQty < qty) {
+    throw httpError(409, `Insufficient stock. Available: ${globalQty}`);
+  }
+
+  await client.query(
+    `UPDATE inventory SET quantity = quantity - $1 WHERE id = $2`,
+    [qty, transfer.part_id],
+  );
+  await client.query(
+    `UPDATE stock_levels
+     SET quantity = quantity - $1,
+         updated_at = NOW()
+     WHERE part_id = $2 AND location_id = $3`,
+    [qty, transfer.part_id, transfer.from_location_id],
+  );
+  await client.query(
+    `INSERT INTO stock_movements
+       (part_id, location_id, change_qty, reason, reference, performed_by)
+     VALUES ($1, $2, $3, 'Transfer Out', $4, $5)`,
+    [
+      transfer.part_id,
+      transfer.from_location_id,
+      -qty,
+      `TRF-${transfer.id}`,
+      performedBy || "system",
+    ],
+  );
+}
+
+async function postApprovedTransferLedger(client, transfer, quantity) {
+  const qty = positiveQuantity(quantity);
+  const unitCost = money(transfer.unit_cost);
+  const amount = money(transfer.transfer_amount || qty * unitCost);
+  if (amount <= 0) return;
+
+  await client.query(
+    `INSERT INTO internal_transfer_ledger
+       (transfer_id, reference, from_department_id, to_department_id, part_id,
+        quantity, unit_cost, amount, status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'in_transit')
+     ON CONFLICT (reference) DO UPDATE SET
+       from_department_id = EXCLUDED.from_department_id,
+       to_department_id = EXCLUDED.to_department_id,
+       quantity = EXCLUDED.quantity,
+       unit_cost = EXCLUDED.unit_cost,
+       amount = EXCLUDED.amount,
+       status = EXCLUDED.status`,
+    [
+      transfer.id,
+      `TRF-${transfer.id}`,
+      transfer.from_department_id || null,
+      transfer.to_department_id || null,
+      transfer.part_id,
+      qty,
+      unitCost,
+      amount,
+    ],
+  );
+
+  await postJournalEntries(
+    [
+      {
+        date: todaySql(),
+        reference: `TRF-${transfer.id}`,
+        description: "Internal inventory transfer approved at C.2 price",
+        debit: "Interdepartment Receivable",
+        credit: "Inventory",
+        amount,
+        type: "internal_transfer",
+        module: "inventory",
+        departmentId: transfer.from_department_id || null,
+      },
+    ],
+    client,
+  );
+}
+
 app.post("/api/transfers", requireAuth, async (req, res) => {
   const { part_id, from_location_id, to_location_id, quantity, notes } =
     req.body;
@@ -7248,52 +7433,46 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
       .status(400)
       .json({ error: "Source and destination must differ" });
   }
-  if (Number(quantity) < 1) {
-    return res.status(400).json({ error: "Quantity must be at least 1" });
-  }
+  const qty = positiveQuantity(quantity);
 
   const client = await pool.connect();
   try {
     await ensureInventoryAuditTables();
-    await ensureInventoryPricingSchema(pool);
+    await ensureInventoryPricingSchema(client);
+    await ensureDepartmentLocationTable(client);
     await client.query("BEGIN");
-    const department = req.isManagement
+
+    const userDepartment = req.isManagement
       ? null
       : await requireUserDepartment(client, req, { requireLocation: true });
-    if (
-      department?.type === "selling" &&
-      !department.location_ids.includes(Number(to_location_id))
-    ) {
-      throw httpError(
-        403,
-        "Selling departments can only receive stock into their managed locations",
+    const { fromDepartmentId, toDepartmentId } =
+      await resolveTransferDepartments(
+        client,
+        Number(from_location_id),
+        Number(to_location_id),
       );
-    }
-    if (
-      department?.type === "store" &&
-      !department.location_ids.includes(Number(from_location_id))
-    ) {
-      throw httpError(
-        403,
-        "Store departments can only transfer from their managed locations",
-      );
+
+    if (!req.isManagement) {
+      const myDeptId = Number(userDepartment.id);
+      if (
+        Number(toDepartmentId) !== myDeptId &&
+        Number(fromDepartmentId) !== myDeptId
+      ) {
+        throw httpError(
+          403,
+          "You can only request or dispatch transfers linked to your department",
+        );
+      }
     }
 
-    // Check global inventory has enough stock
     const stockRes = await client.query(
-      `SELECT quantity, part_name, cost_two_price FROM inventory WHERE id = $1 FOR UPDATE`,
+      `SELECT quantity, part_name, cost_two_price
+       FROM inventory
+       WHERE id = $1
+       FOR UPDATE`,
       [part_id],
     );
-    if (!stockRes.rows.length) {
-      await client.query("ROLLBACK");
-      return res.status(404).json({ error: "Part not found" });
-    }
-    if (Number(stockRes.rows[0].quantity) < Number(quantity)) {
-      await client.query("ROLLBACK");
-      return res.status(409).json({
-        error: `Insufficient stock. Available: ${stockRes.rows[0].quantity}`,
-      });
-    }
+    if (!stockRes.rows.length) throw httpError(404, "Part not found");
 
     const sourceStockRes = await client.query(
       `SELECT quantity
@@ -7303,27 +7482,12 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
       [part_id, from_location_id],
     );
     const sourceQty = Number(sourceStockRes.rows[0]?.quantity || 0);
-    if (sourceQty < Number(quantity)) {
-      await client.query("ROLLBACK");
-      return res.status(409).json({
-        error: `Insufficient source location stock. Available: ${sourceQty}`,
-      });
+    if (sourceQty < qty) {
+      throw httpError(
+        409,
+        `Insufficient source location stock. Available: ${sourceQty}`,
+      );
     }
-
-    // Debit global inventory
-    await client.query(
-      `UPDATE inventory SET quantity = quantity - $1 WHERE id = $2`,
-      [quantity, part_id],
-    );
-
-    // Debit source location in stock_levels
-    await client.query(
-      `UPDATE stock_levels
-       SET quantity = quantity - $1,
-           updated_at = NOW()
-       WHERE part_id = $2 AND location_id = $3`,
-      [quantity, part_id, from_location_id],
-    );
 
     const transferUnitCost = money(stockRes.rows[0].cost_two_price);
     if (transferUnitCost <= 0) {
@@ -7332,136 +7496,69 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
         "C.2 price is required before transferring inventory",
       );
     }
-    const transferAmount = money(Number(quantity) * transferUnitCost);
-    const deptRes = await client.query(
-      `SELECT
-         MAX(CASE WHEN dl.location_id = $1 THEN dl.department_id END) AS from_department_id,
-         MAX(CASE WHEN dl.location_id = $2 THEN dl.department_id END) AS to_department_id
-       FROM department_locations dl
-       WHERE dl.location_id IN ($1, $2)`,
-      [from_location_id, to_location_id],
-    );
-    const fromDepartmentId = deptRes.rows[0]?.from_department_id || null;
-    const toDepartmentId = deptRes.rows[0]?.to_department_id || null;
+    const transferAmount = money(qty * transferUnitCost);
+    const autoApprove =
+      req.isManagement ||
+      (fromDepartmentId &&
+        toDepartmentId &&
+        Number(fromDepartmentId) === Number(toDepartmentId) &&
+        Number(fromDepartmentId) === Number(userDepartment?.id));
 
-    // Create transfer record
     const { rows } = await client.query(
       `INSERT INTO transfers
-         (part_id, from_location_id, to_location_id,
-          quantity, status, notes, created_by, unit_cost, transfer_amount,
-          from_department_id, to_department_id)
-       VALUES ($1, $2, $3, $4, 'in_transit', $5, $6, $7, $8, $9, $10)
-       RETURNING id`,
+         (part_id, from_location_id, to_location_id, quantity, status, notes,
+          created_by, unit_cost, transfer_amount, from_department_id,
+          to_department_id, requested_by_department_id, approved_quantity,
+          approved_by, approved_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       RETURNING *`,
       [
         part_id,
         from_location_id,
         to_location_id,
-        quantity,
+        qty,
+        autoApprove ? "in_transit" : "requested",
         notes || null,
         req.user?.username || "system",
         transferUnitCost,
         transferAmount,
         fromDepartmentId,
         toDepartmentId,
+        userDepartment?.id || req.user?.department_id || null,
+        autoApprove ? qty : null,
+        autoApprove ? req.user?.username || "system" : null,
+        autoApprove ? new Date() : null,
       ],
     );
-    const transferId = rows[0].id;
-    const transferReference = `TRF-${transferId}`;
 
-    // Log movement
-    await client.query(
-      `INSERT INTO stock_movements
-         (part_id, location_id, change_qty, reason, reference, performed_by)
-       VALUES ($1, $2, $3, 'Transfer Out', $4, $5)`,
-      [
-        part_id,
-        from_location_id,
-        -Number(quantity),
-        transferReference,
+    const transfer = rows[0];
+    if (autoApprove) {
+      await deductTransferStock(
+        client,
+        transfer,
+        qty,
         req.user?.username || "system",
-      ],
-    );
-
-    await client.query(
-      `INSERT INTO internal_transfer_ledger
-         (transfer_id, reference, from_department_id, to_department_id, part_id,
-          quantity, unit_cost, amount, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'in_transit')
-       ON CONFLICT (reference) DO UPDATE SET
-         from_department_id = EXCLUDED.from_department_id,
-         to_department_id = EXCLUDED.to_department_id,
-         quantity = EXCLUDED.quantity,
-         unit_cost = EXCLUDED.unit_cost,
-         amount = EXCLUDED.amount,
-         status = EXCLUDED.status`,
-      [
-        transferId,
-        transferReference,
-        fromDepartmentId,
-        toDepartmentId,
-        part_id,
-        quantity,
-        transferUnitCost,
-        transferAmount,
-      ],
-    );
-    await postJournalEntries(
-      [
-        {
-          date: todaySql(),
-          reference: transferReference,
-          description: "Internal inventory transfer at C.2 price",
-          debit: "Interdepartment Receivable",
-          credit: "Inventory",
-          amount: transferAmount,
-          type: "internal_transfer",
-          module: "inventory",
-          departmentId: fromDepartmentId || req.user.department_id || null,
-        },
-      ],
-      client,
-    );
+      );
+      await postApprovedTransferLedger(client, transfer, qty);
+    }
 
     await client.query("COMMIT");
-
-    // Return full enriched row
-    const full = await pool.query(
-      `SELECT
-         t.id,
-         fl.name AS from_location,
-         tl.name AS to_location,
-         t.from_location_id,
-         t.to_location_id,
-         inv.part_name,
-         t.part_id,
-         t.quantity,
-         t.status,
-         t.notes,
-         t.created_by,
-         t.created_at,
-         t.updated_at,
-         t.unit_cost,
-         t.transfer_amount
-       FROM transfers t
-       JOIN locations fl  ON fl.id  = t.from_location_id
-       JOIN locations tl  ON tl.id  = t.to_location_id
-       JOIN inventory inv ON inv.id = t.part_id
-       WHERE t.id = $1`,
-      [transferId],
-    );
 
     await logActivity({
       userId: req.user.id,
       username: req.user.username,
       fullName: req.user.full_name,
-      action: "CREATE_TRANSFER",
+      departmentId: userDepartment?.id || req.user.department_id,
+      action: autoApprove ? "CREATE_TRANSFER" : "REQUEST_TRANSFER",
       module: "inventory",
-      reference: `TRF-${transferId}`,
-      description: `Transferred ${quantity}x ${stockRes.rows[0].part_name}`,
+      reference: `TRF-${transfer.id}`,
+      description: autoApprove
+        ? `Approved transfer ${qty}x ${stockRes.rows[0].part_name}`
+        : `Requested transfer ${qty}x ${stockRes.rows[0].part_name}`,
       ip: req.ip,
     });
 
-    res.status(201).json(full.rows[0]);
+    res.status(201).json(await transferFullRow(pool, transfer.id));
   } catch (err) {
     await client.query("ROLLBACK");
     console.error("transfers POST:", err);
@@ -7469,6 +7566,177 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
     res
       .status(status)
       .json({ error: err.message || "Failed to create transfer" });
+  } finally {
+    client.release();
+  }
+});
+
+app.put("/api/transfers/:id/approve", requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const client = await pool.connect();
+  try {
+    await ensureInventoryAuditTables();
+    await ensureInventoryPricingSchema(client);
+    await client.query("BEGIN");
+
+    const tRes = await client.query(
+      `SELECT * FROM transfers WHERE id = $1 FOR UPDATE`,
+      [id],
+    );
+    if (!tRes.rows.length) throw httpError(404, "Transfer not found");
+    const t = tRes.rows[0];
+
+    if (!req.isManagement) {
+      const myDeptId = Number(req.user?.department_id);
+      if (!myDeptId || Number(t.from_department_id) !== myDeptId) {
+        throw httpError(
+          403,
+          "Only the department that holds the source stock can approve this transfer",
+        );
+      }
+    }
+
+    if (t.status !== "requested") {
+      throw httpError(
+        409,
+        `Only requested transfers can be approved. Current status: ${t.status}`,
+      );
+    }
+
+    const approvedQty =
+      req.body?.approved_quantity === undefined ||
+      req.body?.approved_quantity === null ||
+      req.body?.approved_quantity === ""
+        ? positiveQuantity(t.quantity)
+        : positiveQuantity(req.body.approved_quantity);
+
+    if (approvedQty > Number(t.quantity)) {
+      throw httpError(
+        400,
+        `Approved quantity cannot exceed requested quantity (${t.quantity})`,
+      );
+    }
+
+    const approvedTransfer = {
+      ...t,
+      quantity: approvedQty,
+      transfer_amount: money(approvedQty * Number(t.unit_cost || 0)),
+    };
+    await deductTransferStock(
+      client,
+      approvedTransfer,
+      approvedQty,
+      req.user?.username || "system",
+    );
+
+    await client.query(
+      `UPDATE transfers
+       SET quantity = $1,
+           approved_quantity = $1,
+           transfer_amount = $2,
+           status = 'in_transit',
+           approved_by = $3,
+           approved_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $4`,
+      [
+        approvedQty,
+        approvedTransfer.transfer_amount,
+        req.user?.username || "system",
+        id,
+      ],
+    );
+
+    await postApprovedTransferLedger(client, approvedTransfer, approvedQty);
+
+    await client.query("COMMIT");
+    await logActivity({
+      userId: req.user.id,
+      username: req.user.username,
+      fullName: req.user.full_name,
+      departmentId: t.from_department_id || req.user.department_id,
+      action: "APPROVE_TRANSFER",
+      module: "inventory",
+      reference: `TRF-${id}`,
+      description: `Approved transfer TRF-${id}`,
+      ip: req.ip,
+    });
+
+    res.json(await transferFullRow(pool, id));
+  } catch (err) {
+    await client.query("ROLLBACK");
+    console.error("transfer approve:", err);
+    const status = err.status || 500;
+    res
+      .status(status)
+      .json({ error: err.message || "Failed to approve transfer" });
+  } finally {
+    client.release();
+  }
+});
+
+app.put("/api/transfers/:id/reject", requireAuth, async (req, res) => {
+  const { id } = req.params;
+  const client = await pool.connect();
+  try {
+    await ensureInventoryPricingSchema(client);
+    await client.query("BEGIN");
+
+    const tRes = await client.query(
+      `SELECT * FROM transfers WHERE id = $1 FOR UPDATE`,
+      [id],
+    );
+    if (!tRes.rows.length) throw httpError(404, "Transfer not found");
+    const t = tRes.rows[0];
+
+    if (!req.isManagement) {
+      const myDeptId = Number(req.user?.department_id);
+      if (!myDeptId || Number(t.from_department_id) !== myDeptId) {
+        throw httpError(
+          403,
+          "Only the department that holds the source stock can reject this transfer",
+        );
+      }
+    }
+
+    if (t.status !== "requested") {
+      throw httpError(
+        409,
+        `Only requested transfers can be rejected. Current status: ${t.status}`,
+      );
+    }
+
+    await client.query(
+      `UPDATE transfers
+       SET status = 'rejected',
+           rejected_by = $1,
+           rejected_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $2`,
+      [req.user?.username || "system", id],
+    );
+
+    await client.query("COMMIT");
+    await logActivity({
+      userId: req.user.id,
+      username: req.user.username,
+      fullName: req.user.full_name,
+      departmentId: t.from_department_id || req.user.department_id,
+      action: "REJECT_TRANSFER",
+      module: "inventory",
+      reference: `TRF-${id}`,
+      description: `Rejected transfer TRF-${id}`,
+      ip: req.ip,
+    });
+
+    res.json(await transferFullRow(pool, id));
+  } catch (err) {
+    await client.query("ROLLBACK");
+    console.error("transfer reject:", err);
+    const status = err.status || 500;
+    res
+      .status(status)
+      .json({ error: err.message || "Failed to reject transfer" });
   } finally {
     client.release();
   }
@@ -7491,18 +7759,17 @@ app.put("/api/transfers/:id/confirm", requireAuth, async (req, res) => {
       return res.status(404).json({ error: "Transfer not found" });
     }
     const t = tRes.rows[0];
-    const ownLocationIds = await scopedLocationIds(client, req);
-    if (
-      ownLocationIds?.length &&
-      !ownLocationIds.includes(Number(t.to_location_id))
-    ) {
-      throw httpError(
-        403,
-        "Only the receiving department can confirm this transfer",
-      );
+    if (!req.isManagement) {
+      const myDeptId = Number(req.user?.department_id);
+      if (!myDeptId || Number(t.to_department_id) !== myDeptId) {
+        throw httpError(
+          403,
+          "Only the department receiving the goods can confirm receipt",
+        );
+      }
     }
 
-    if (!["in_transit", "pending"].includes(t.status)) {
+    if (t.status !== "in_transit") {
       await client.query("ROLLBACK");
       return res.status(409).json({
         error: `Cannot confirm a transfer with status: ${t.status}`,
@@ -7612,75 +7879,81 @@ app.put("/api/transfers/:id/cancel", requireAuth, async (req, res) => {
   const client = await pool.connect();
   try {
     await ensureInventoryAuditTables();
+    await ensureInventoryPricingSchema(client);
     await client.query("BEGIN");
 
     const tRes = await client.query(
       `SELECT * FROM transfers WHERE id = $1 FOR UPDATE`,
       [id],
     );
-    if (!tRes.rows.length) {
-      await client.query("ROLLBACK");
-      return res.status(404).json({ error: "Transfer not found" });
-    }
+    if (!tRes.rows.length) throw httpError(404, "Transfer not found");
     const t = tRes.rows[0];
-    const ownLocationIds = await scopedLocationIds(client, req);
-    if (
-      ownLocationIds?.length &&
-      !ownLocationIds.includes(Number(t.from_location_id)) &&
-      !ownLocationIds.includes(Number(t.to_location_id))
-    ) {
-      throw httpError(403, "Transfer belongs to another department");
+
+    if (!req.isManagement) {
+      const myDeptId = Number(req.user?.department_id);
+      const canCancelRequested =
+        t.status === "requested" &&
+        (Number(t.requested_by_department_id) === myDeptId ||
+          Number(t.to_department_id) === myDeptId ||
+          Number(t.from_department_id) === myDeptId);
+      const canCancelDispatched =
+        t.status === "in_transit" && Number(t.from_department_id) === myDeptId;
+      if (!canCancelRequested && !canCancelDispatched) {
+        throw httpError(403, "Transfer belongs to another department");
+      }
     }
 
-    if (!["pending", "in_transit"].includes(t.status)) {
-      await client.query("ROLLBACK");
-      return res.status(409).json({
-        error: `Cannot cancel a ${t.status} transfer`,
-      });
+    if (!["requested", "pending", "in_transit"].includes(t.status)) {
+      throw httpError(409, `Cannot cancel a ${t.status} transfer`);
     }
 
-    // Refund global inventory
-    await client.query(
-      `UPDATE inventory SET quantity = quantity + $1 WHERE id = $2`,
-      [t.quantity, t.part_id],
-    );
+    if (t.status === "in_transit" || t.status === "pending") {
+      await client.query(
+        `UPDATE inventory SET quantity = quantity + $1 WHERE id = $2`,
+        [t.quantity, t.part_id],
+      );
 
-    // Refund source stock_levels
-    await client.query(
-      `INSERT INTO stock_levels (part_id, location_id, quantity)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (part_id, location_id)
-       DO UPDATE SET
-         quantity   = stock_levels.quantity + $3,
-         updated_at = NOW()`,
-      [t.part_id, t.from_location_id, t.quantity],
-    );
+      await client.query(
+        `INSERT INTO stock_levels (part_id, location_id, quantity)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (part_id, location_id)
+         DO UPDATE SET
+           quantity   = stock_levels.quantity + $3,
+           updated_at = NOW()`,
+        [t.part_id, t.from_location_id, t.quantity],
+      );
 
-    // Mark cancelled
+      await client.query(
+        `INSERT INTO stock_movements
+           (part_id, location_id, change_qty, reason, reference, performed_by)
+         VALUES ($1, $2, $3, 'Adjustment', $4, $5)`,
+        [
+          t.part_id,
+          t.from_location_id,
+          t.quantity,
+          `TRF-${id}-CANCEL`,
+          req.user?.username || "system",
+        ],
+      );
+
+      await client.query(
+        `UPDATE internal_transfer_ledger
+         SET status = 'cancelled'
+         WHERE reference = $1`,
+        [`TRF-${id}`],
+      );
+    }
+
     await client.query(
       `UPDATE transfers
-       SET status     = 'cancelled',
+       SET status = 'cancelled',
            updated_at = NOW()
        WHERE id = $1`,
       [id],
     );
 
-    // Log the reversal
-    await client.query(
-      `INSERT INTO stock_movements
-         (part_id, location_id, change_qty, reason, reference, performed_by)
-       VALUES ($1, $2, $3, 'Adjustment', $4, $5)`,
-      [
-        t.part_id,
-        t.from_location_id,
-        t.quantity,
-        `TRF-${id}-CANCEL`,
-        req.user?.username || "system",
-      ],
-    );
-
     await client.query("COMMIT");
-    res.json({ success: true });
+    res.json(await transferFullRow(pool, id));
   } catch (err) {
     await client.query("ROLLBACK");
     console.error("transfer cancel:", err);
