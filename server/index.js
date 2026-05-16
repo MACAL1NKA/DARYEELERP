@@ -1802,6 +1802,10 @@ app.post("/api/cash-sales", requireAuth, async (req, res) => {
     await ensureCashSalesDepartmentColumn();
     await ensurePaymentMethodsTable(client);
     await ensureInventoryAuditTables();
+    await ensureInventoryPricingSchema(pool);
+    if (!is_draft && status !== "draft" && status !== "unpaid") {
+      await ensureJournalPostingSchema();
+    }
     await client.query("BEGIN");
     requireSalesPostingRole(req);
 
@@ -2108,6 +2112,8 @@ app.post("/api/cash-sales/:id/pay", requireAuth, async (req, res) => {
     await ensureCashSalesDepartmentColumn();
     await ensurePaymentMethodsTable(client);
     await ensureInventoryAuditTables();
+    await ensureInventoryPricingSchema(pool);
+    await ensureJournalPostingSchema();
     await client.query("BEGIN");
     requireCashierApprovalRole(req);
     const receiptMethod = await resolvePaymentMethod(client, payment_method);
@@ -2371,6 +2377,8 @@ app.post("/api/cash-sales/:id/return", requireAuth, async (req, res) => {
   try {
     await ensureCashSalesDepartmentColumn();
     await ensureInventoryAuditTables();
+    await ensureInventoryPricingSchema(pool);
+    await ensureJournalPostingSchema();
     await client.query("BEGIN");
 
     const saleRes = await client.query(
@@ -2751,6 +2759,7 @@ app.post("/api/credit-sales", requireAuth, async (req, res) => {
   try {
     await ensureInventoryAuditTables();
     await ensureInventoryPricingSchema(pool);
+    await ensureJournalPostingSchema();
     await client.query("BEGIN");
     requireSalesPostingRole(req);
     let department =
@@ -3047,6 +3056,8 @@ app.post("/api/credit-sales/:id/return", requireAuth, async (req, res) => {
   try {
     await ensureCreditReturnTables();
     await ensureInventoryAuditTables();
+    await ensureInventoryPricingSchema(pool);
+    await ensureJournalPostingSchema();
     await client.query("BEGIN");
 
     const invoiceRes = await client.query(
@@ -3425,7 +3436,7 @@ app.post("/api/credit-sales/:id/payment", requireAuth, async (req, res) => {
   const client = await pool.connect();
 
   try {
-    await ensureJournalEntryTypes();
+    await ensureJournalPostingSchema();
     await client.query("BEGIN");
     const payAmount = money(amount);
     if (payAmount <= 0) throw httpError(400, "Payment amount must be positive");
@@ -3551,6 +3562,7 @@ app.post("/api/credit-sales/:id/writeoff", requireAuth, async (req, res) => {
   const client = await pool.connect();
 
   try {
+    await ensureJournalPostingSchema();
     await client.query("BEGIN");
     const invoiceRes = await client.query(
       `SELECT ci.*, c.name AS customer_name
@@ -4095,7 +4107,11 @@ async function migrateStoreSalesPermissions(db = pool) {
 let inventoryPricingSchemaReady = false;
 
 async function ensureInventoryPricingSchema(db = pool) {
-  if (inventoryPricingSchemaReady && db === pool) return;
+  if (inventoryPricingSchemaReady) return;
+  if (db !== pool) {
+    await ensureInventoryPricingSchema(pool);
+    return;
+  }
 
   await db.query(`
     ALTER TABLE inventory
@@ -4171,7 +4187,7 @@ async function ensureInventoryPricingSchema(db = pool) {
     ON inventory_change_messages (created_at DESC)
   `);
 
-  if (db === pool) inventoryPricingSchemaReady = true;
+  inventoryPricingSchemaReady = true;
 }
 
 function salePricingForDepartment(part, departmentType) {
@@ -4710,11 +4726,10 @@ async function prepareSaleItems(
   return { lines, subtotal, totalCost };
 }
 
-let journalEntryTypesReady = false;
+let journalPostingSchemaReady = false;
 
-async function ensureJournalEntryTypes() {
-  if (journalEntryTypesReady) return;
-
+async function ensureJournalPostingSchema() {
+  if (journalPostingSchemaReady) return;
   await pool.query(`
     ALTER TABLE journal_entries
       ADD COLUMN IF NOT EXISTS department_id INTEGER REFERENCES departments(id)
@@ -4724,12 +4739,6 @@ async function ensureJournalEntryTypes() {
     CREATE INDEX IF NOT EXISTS idx_journal_entries_department_id
     ON journal_entries (department_id)
   `);
-
-  await ensureCashSalesDepartmentColumn();
-  await ensureCreditReturnTables();
-  await ensurePurchasesTables();
-  await ensureDepartmentLocationTable(pool);
-  await ensureInventoryPricingSchema(pool);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS credit_payments (
@@ -4743,6 +4752,49 @@ async function ensureJournalEntryTypes() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
   `);
+
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'journal_entries_entry_type_check'
+          AND conrelid = 'journal_entries'::regclass
+      ) THEN
+        ALTER TABLE journal_entries
+        DROP CONSTRAINT journal_entries_entry_type_check;
+      END IF;
+
+      ALTER TABLE journal_entries
+      ADD CONSTRAINT journal_entries_entry_type_check
+      CHECK (
+        entry_type IN (
+          'sale', 'tax', 'cogs', 'receipt', 'writeoff', 'discount',
+          'sales_return', 'tax_return', 'cogs_return', 'purchase',
+          'manual', 'correction', 'internal_transfer'
+        )
+      );
+    EXCEPTION
+      WHEN duplicate_object THEN NULL;
+    END $$;
+  `);
+
+  journalPostingSchemaReady = true;
+}
+
+let journalEntryTypesReady = false;
+
+async function ensureJournalEntryTypes() {
+  if (journalEntryTypesReady) return;
+
+  await ensureCustomersTable();
+  await ensureJournalPostingSchema();
+  await ensureCashSalesDepartmentColumn();
+  await ensureCreditReturnTables();
+  await ensurePurchasesTables();
+  await ensureDepartmentLocationTable(pool);
+  await ensureInventoryPricingSchema(pool);
 
   await pool.query(`
     UPDATE journal_entries je
@@ -4819,33 +4871,6 @@ async function ensureJournalEntryTypes() {
     ) fallback
     WHERE je.department_id IS NULL
       AND fallback.id IS NOT NULL
-  `);
-
-  await pool.query(`
-    DO $$
-    BEGIN
-      IF EXISTS (
-        SELECT 1
-        FROM pg_constraint
-        WHERE conname = 'journal_entries_entry_type_check'
-          AND conrelid = 'journal_entries'::regclass
-      ) THEN
-        ALTER TABLE journal_entries
-        DROP CONSTRAINT journal_entries_entry_type_check;
-      END IF;
-
-      ALTER TABLE journal_entries
-      ADD CONSTRAINT journal_entries_entry_type_check
-      CHECK (
-        entry_type IN (
-          'sale', 'tax', 'cogs', 'receipt', 'writeoff', 'discount',
-          'sales_return', 'tax_return', 'cogs_return', 'purchase',
-          'manual', 'correction', 'internal_transfer'
-        )
-      );
-    EXCEPTION
-      WHEN duplicate_object THEN NULL;
-    END $$;
   `);
 
   journalEntryTypesReady = true;
@@ -4956,7 +4981,7 @@ function requireJournalEntryRole(req) {
 }
 
 async function postJournalEntries(entries, db = pool) {
-  await ensureJournalEntryTypes();
+  await ensureJournalPostingSchema();
 
   for (const e of entries) {
     const amount = money(e.amount);
@@ -5110,7 +5135,7 @@ app.post("/api/customers", requireAuth, async (req, res) => {
       if (!customerDepartmentId) {
         const salesDepartment = await getAdminActionDepartment(pool, {
           requireLocation: true,
-          allowedTypes: ["selling"],
+          allowedTypes: SALES_DEPARTMENT_TYPES,
         });
         customerDepartmentId =
           salesDepartment?.id || req.user.department_id || null;
