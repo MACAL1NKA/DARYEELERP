@@ -776,7 +776,7 @@ function SecurityTab() {
 
 // ─── TAB: PERMISSIONS ─────────────────────────────────────────────
 function PermissionsTab() {
-  const { permissions, refresh } = useSettings();
+  const { settings, permissions, refresh } = useSettings();
   const authFetch = useAuthFetch();
   const toast = useToast();
 
@@ -784,6 +784,8 @@ function PermissionsTab() {
   const [matrix, setMatrix] = useState<PermissionMatrix>({ ...permissions });
   const [roleSaving, setRoleSaving] = useState(false);
   const [roleOk, setRoleOk] = useState(false);
+  const [featureSaving, setFeatureSaving] = useState(false);
+  const [featureOk, setFeatureOk] = useState(false);
 
   // ── Section 2: Per-user overrides ──
   const [users, setUsers] = useState<UserWithOverrides[]>([]);
@@ -825,6 +827,27 @@ function PermissionsTab() {
       }
     } finally {
       setRoleSaving(false);
+    }
+  };
+
+  const saveTransferAccounting = async (enabled: boolean) => {
+    setFeatureSaving(true);
+    setFeatureOk(false);
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/settings`, {
+        method: "PUT",
+        body: JSON.stringify({
+          internal_transfer_accounting_enabled: enabled,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to save transfer accounting");
+      await refresh();
+      setFeatureOk(true);
+      setTimeout(() => setFeatureOk(false), 3000);
+    } catch {
+      toast.error("Failed to save transfer accounting setting.");
+    } finally {
+      setFeatureSaving(false);
     }
   };
 
@@ -893,6 +916,38 @@ function PermissionsTab() {
 
   return (
     <div className="space-y-10">
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="rounded-lg bg-blue-50 p-2 text-blue-600">
+              <BookOpen size={18} />
+            </div>
+            <div>
+              <h3 className="text-base font-extrabold text-slate-800">
+                Transfer Accounting
+              </h3>
+              <p className="mt-1 text-xs font-semibold text-slate-500">
+                Confirmed transfers between departments post internal AR and AP.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            {featureOk && (
+              <span className="flex items-center gap-1.5 text-sm font-bold text-green-600">
+                <CheckCircle size={14} /> Saved
+              </span>
+            )}
+            {featureSaving && (
+              <RefreshCw size={15} className="animate-spin text-slate-400" />
+            )}
+            <Toggle
+              checked={settings.internal_transfer_accounting_enabled}
+              onChange={saveTransferAccounting}
+              disabled={featureSaving}
+            />
+          </div>
+        </div>
+      </div>
       {/* ── Section 1: Role Defaults ── */}
       <div>
         <h3 className="text-base font-extrabold text-slate-800 mb-1">

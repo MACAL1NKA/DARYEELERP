@@ -301,9 +301,12 @@ export default function CashSales() {
 
     if (cleanTerm.length > 1 || cleanTerm === "*" || cleanTerm === "%") {
       try {
-        const encodedQuery = encodeURIComponent(cleanTerm);
+        const params = new URLSearchParams({ query: cleanTerm });
+        if (departmentFilter.queryValue) {
+          params.set("department_id", departmentFilter.queryValue);
+        }
         const res = await authFetch(
-          `${API_BASE_URL}/api/inventory/search-for-sale?query=${encodedQuery}`,
+          `${API_BASE_URL}/api/inventory/search-for-sale?${params.toString()}`,
         );
         if (!res.ok) throw new Error("Search failed");
         const data = await res.json();
@@ -778,7 +781,7 @@ function DraftCashSalesPanel({
   const [sales, setSales] = useState<CashSaleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [postingId, setPostingId] = useState<number | null>(null);
-  const canApproveCash = ["admin", "manager", "cashier"].includes(
+  const canApproveCash = ["admin", "manager", "cashier", "store"].includes(
     user?.role || "",
   );
 

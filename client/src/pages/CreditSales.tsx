@@ -392,8 +392,10 @@ function NewInvoiceTab({
 
     if (cleanTerm.length > 1 || cleanTerm === "*" || cleanTerm === "%") {
       try {
+        const params = new URLSearchParams({ query: cleanTerm });
+        if (departmentId) params.set("department_id", departmentId);
         const res = await authFetch(
-          `${API_BASE_URL}/api/inventory/search-for-sale?query=${encodeURIComponent(cleanTerm)}`,
+          `${API_BASE_URL}/api/inventory/search-for-sale?${params.toString()}`,
         );
         setSearchResults(await res.json());
       } catch {
@@ -3561,7 +3563,7 @@ type Tab = "new-invoice" | "returns" | "receivables" | "aging" | "journal";
 
 export default function CreditSales() {
   const { isManagement } = useAuth();
-  const departmentFilter = useDepartmentFilter({ types: ["selling"] });
+  const departmentFilter = useDepartmentFilter({ types: ["selling", "store"] });
   const [activeTab, setActiveTab] = useState<Tab>("new-invoice");
   const [refreshKey, setRefreshKey] = useState(0);
 

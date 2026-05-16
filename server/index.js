@@ -264,14 +264,20 @@ async function assertDepartmentLocationAccess(db, req, locationId, message) {
   }
 }
 
+const SALES_DEPARTMENT_TYPES = ["selling", "store"];
+
 function requireSalesPostingRole(req) {
-  if (!["admin", "manager", "cashier", "staff"].includes(req.user?.role)) {
+  if (
+    !["admin", "manager", "cashier", "staff", "store"].includes(
+      req.user?.role,
+    )
+  ) {
     throw httpError(403, "Only sales staff can post sales documents");
   }
 }
 
 function requireCashierApprovalRole(req) {
-  if (!["admin", "manager", "cashier"].includes(req.user?.role)) {
+  if (!["admin", "manager", "cashier", "store"].includes(req.user?.role)) {
     throw httpError(
       403,
       "Only cashiers or management can approve received cash",
@@ -1804,15 +1810,15 @@ app.post("/api/cash-sales", requireAuth, async (req, res) => {
         ? await getDepartmentContext(client, requested_department_id)
         : await requireUserDepartment(client, req, {
             requireLocation: true,
-            allowedTypes: ["selling"],
+            allowedTypes: SALES_DEPARTMENT_TYPES,
           });
     if (!department || department.is_active === false) {
       throw httpError(400, "Selected department is inactive or missing");
     }
-    if (department.type !== "selling") {
+    if (!SALES_DEPARTMENT_TYPES.includes(department.type)) {
       throw httpError(
         400,
-        "Cash sales must be assigned to a selling department",
+        "Cash sales must be assigned to a selling or store department",
       );
     }
     if (!department.location_ids?.length) {
@@ -1848,7 +1854,10 @@ app.post("/api/cash-sales", requireAuth, async (req, res) => {
             performedBy: req.user?.username || "system",
             departmentType: department.type,
           })
-        : await prepareDraftSaleItems(client, items, { locationId });
+        : await prepareDraftSaleItems(client, items, {
+            locationId,
+            departmentType: department.type,
+          });
     const totals = calculateSaleTotals({
       subtotal: prepared.subtotal,
       discount: discount_amount,
@@ -2749,15 +2758,15 @@ app.post("/api/credit-sales", requireAuth, async (req, res) => {
         ? await getDepartmentContext(client, requested_department_id)
         : await requireUserDepartment(client, req, {
             requireLocation: true,
-            allowedTypes: ["selling"],
+            allowedTypes: SALES_DEPARTMENT_TYPES,
           });
     if (!department || department.is_active === false) {
       throw httpError(400, "Selected department is inactive or missing");
     }
-    if (department.type !== "selling") {
+    if (!SALES_DEPARTMENT_TYPES.includes(department.type)) {
       throw httpError(
         400,
-        "Credit sales must be assigned to a selling department",
+        "Credit sales must be assigned to a selling or store department",
       );
     }
     if (!department.location_ids?.length) {
@@ -2796,10 +2805,10 @@ app.post("/api/credit-sales", requireAuth, async (req, res) => {
       if (!customerDepartment || customerDepartment.is_active === false) {
         throw httpError(403, "Customer department is inactive or missing");
       }
-      if (customerDepartment.type !== "selling") {
+      if (!SALES_DEPARTMENT_TYPES.includes(customerDepartment.type)) {
         throw httpError(
           403,
-          "Credit customers must belong to a selling department",
+          "Credit customers must belong to a selling or store department",
         );
       }
       if (!customerDepartment.location_ids?.length) {
@@ -3870,7 +3879,7 @@ app.get("/api/inventory/search-for-sale", requireAuth, async (req, res) => {
   try {
     await ensureInventoryPricingSchema(pool);
     await backfillLegacyInventoryStock();
-    const { query } = req.query;
+    const { query, department_id } = req.query;
     const includeZeroStock = req.query.include_zero === "true";
     const pattern = normalizeStockSearch(query);
     if (
@@ -3880,15 +3889,28 @@ app.get("/api/inventory/search-for-sale", requireAuth, async (req, res) => {
     ) {
       return res.json([]);
     }
+    const selectedDepartment =
+      req.isManagement && department_id && department_id !== "all"
+        ? await getDepartmentContext(pool, department_id)
+        : null;
+    if (
+      req.isManagement &&
+      department_id &&
+      department_id !== "all" &&
+      !selectedDepartment
+    ) {
+      throw httpError(404, "Department not found");
+    }
     const department = req.user?.department_id
       ? await getDepartmentContext(pool, req.user.department_id)
       : null;
-    const departmentType = req.isManagement
-      ? "selling"
-      : department?.type || "selling";
+    const departmentType =
+      selectedDepartment?.type || department?.type || "selling";
     const locationId = includeZeroStock
       ? null
-      : await scopedLocationId(pool, req);
+      : selectedDepartment?.location_id
+        ? Number(selectedDepartment.location_id)
+        : await scopedLocationId(pool, req);
     const searchConditions = [];
     const searchParams = [];
     addStockSearchCondition(searchConditions, searchParams, "i", query);
@@ -3980,6 +4002,96 @@ function money(value) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+const INTERNAL_TRANSFER_ACCOUNTING_SETTING =
+  "internal_transfer_accounting_enabled";
+const STORE_SALES_PERMISSION_MIGRATION_KEY =
+  "store_sales_permissions_enabled";
+
+let appSettingsTableReady = false;
+
+async function ensureAppSettingsTable(db = pool) {
+  if (appSettingsTableReady && db === pool) return;
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+  if (db === pool) appSettingsTableReady = true;
+}
+
+function parseSettingValue(value, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof fallback === "boolean") {
+    if (typeof value === "boolean") return value;
+    const normalized = String(value).trim().toLowerCase();
+    if (["true", "1", "yes", "on"].includes(normalized)) return true;
+    if (["false", "0", "no", "off"].includes(normalized)) return false;
+  }
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+async function getAppSetting(db, key, fallback) {
+  await ensureAppSettingsTable(db);
+  const { rows } = await db.query(
+    "SELECT value FROM app_settings WHERE key = $1",
+    [key],
+  );
+  return rows.length ? parseSettingValue(rows[0].value, fallback) : fallback;
+}
+
+async function internalTransferAccountingEnabled(db = pool) {
+  return Boolean(
+    await getAppSetting(db, INTERNAL_TRANSFER_ACCOUNTING_SETTING, true),
+  );
+}
+
+async function migrateStoreSalesPermissions(db = pool) {
+  await ensureAppSettingsTable(db);
+  const marker = await db.query(
+    "SELECT 1 FROM app_settings WHERE key = $1 LIMIT 1",
+    [STORE_SALES_PERMISSION_MIGRATION_KEY],
+  );
+  if (marker.rows.length) return;
+
+  const permissionsRes = await db.query(
+    "SELECT value FROM app_settings WHERE key = 'permissions'",
+  );
+  if (permissionsRes.rows.length) {
+    const permissions = parseSettingValue(permissionsRes.rows[0].value, {});
+    if (permissions && typeof permissions === "object") {
+      permissions.store = {
+        ...(permissions.store || {}),
+        cashier: true,
+        cash_sales: true,
+        credit_sales: true,
+      };
+      await db.query(
+        `INSERT INTO app_settings (key, value, updated_at)
+         VALUES ('permissions', $1, NOW())
+         ON CONFLICT (key) DO UPDATE SET
+           value = EXCLUDED.value,
+           updated_at = NOW()`,
+        [JSON.stringify(permissions)],
+      );
+    }
+  }
+
+  await db.query(
+    `INSERT INTO app_settings (key, value, updated_at)
+     VALUES ($1, 'true', NOW())
+     ON CONFLICT (key) DO UPDATE SET
+       value = EXCLUDED.value,
+       updated_at = NOW()`,
+    [STORE_SALES_PERMISSION_MIGRATION_KEY],
+  );
+}
+
 let inventoryPricingSchemaReady = false;
 
 async function ensureInventoryPricingSchema(db = pool) {
@@ -4024,9 +4136,16 @@ async function ensureInventoryPricingSchema(db = pool) {
       unit_cost DECIMAL(15, 2) NOT NULL,
       amount DECIMAL(15, 2) NOT NULL,
       status TEXT NOT NULL DEFAULT 'in_transit',
+      accounting_enabled BOOLEAN NOT NULL DEFAULT true,
+      accounting_posted_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       confirmed_at TIMESTAMPTZ
     )
+  `);
+  await db.query(`
+    ALTER TABLE internal_transfer_ledger
+      ADD COLUMN IF NOT EXISTS accounting_enabled BOOLEAN NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS accounting_posted_at TIMESTAMPTZ
   `);
   await db.query(`
     CREATE INDEX IF NOT EXISTS idx_internal_transfer_ledger_departments
@@ -4364,7 +4483,12 @@ async function generateCashReturnSerial(db) {
   return `CSR-${yyyymm}-${String(parseInt(countRes.rows[0].cnt, 10) + 1).padStart(4, "0")}`;
 }
 
-async function prepareDraftSaleItems(db, items, { locationId = null } = {}) {
+async function prepareDraftSaleItems(
+  db,
+  items,
+  { locationId = null, departmentType = "selling" } = {},
+) {
+  await ensureInventoryPricingSchema(db);
   if (!Array.isArray(items) || items.length === 0) {
     throw httpError(400, "At least one sale item is required");
   }
@@ -4380,7 +4504,7 @@ async function prepareDraftSaleItems(db, items, { locationId = null } = {}) {
     }
     const quantity = positiveQuantity(raw.quantity);
     const invRes = await db.query(
-      `SELECT id, part_name, quantity, cost_price, selling_price
+      `SELECT id, part_name, quantity, cost_price, cost_two_price, selling_price
        FROM inventory
        WHERE id = $1`,
       [partId],
@@ -4403,14 +4527,15 @@ async function prepareDraftSaleItems(db, items, { locationId = null } = {}) {
         );
       }
     }
+    const pricing = salePricingForDepartment(part, departmentType);
     const submittedPrice =
       raw.unit_price !== undefined
         ? raw.unit_price
         : raw.selling_price !== undefined
           ? raw.selling_price
-          : part.selling_price;
+          : pricing.defaultUnitPrice;
     const unitPrice = money(submittedPrice);
-    const costPrice = money(part.cost_price);
+    const costPrice = pricing.costPrice;
     if (unitPrice <= 0) throw httpError(400, "Unit price must be positive");
     if (unitPrice < costPrice) {
       throw httpError(
@@ -6158,6 +6283,7 @@ app.put("/api/settings", requireAuth, requireAdmin, async (req, res) => {
     return res.status(400).json({ error: "No settings provided" });
   }
   try {
+    await ensureAppSettingsTable(pool);
     for (const [key, value] of Object.entries(updates)) {
       const serialized =
         typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -6200,6 +6326,7 @@ app.put(
       return res.status(400).json({ error: "permissions object required" });
     }
     try {
+      await ensureAppSettingsTable(pool);
       await pool.query(
         `INSERT INTO app_settings (key, value, updated_at)
        VALUES ('permissions', $1, NOW())
@@ -6452,6 +6579,8 @@ app.delete(
 // The only addition is the userOverrides block at the bottom.
 app.get("/api/settings", requireAuth, async (req, res) => {
   try {
+    await ensureAppSettingsTable(pool);
+    await migrateStoreSalesPermissions(pool);
     const r = await pool.query("SELECT key, value FROM app_settings");
     const settingsMap = {};
     r.rows.forEach(({ key, value }) => {
@@ -6464,6 +6593,7 @@ app.get("/api/settings", requireAuth, async (req, res) => {
 
     const permissions = settingsMap.permissions || null;
     delete settingsMap.permissions;
+    delete settingsMap[STORE_SALES_PERMISSION_MIGRATION_KEY];
 
     // ← NEW: per-user overrides for the currently logged-in user
     const upr = await pool.query(
@@ -7352,29 +7482,47 @@ app.get("/api/transfers", requireAuth, async (req, res) => {
 });
 
 app.get("/api/internal-transfer-ledger", requireAuth, async (req, res) => {
+  const { department_id } = req.query;
   try {
     await ensureInventoryPricingSchema(pool);
     const department = req.user?.department_id
       ? await getDepartmentContext(pool, req.user.department_id)
       : null;
     const values = [];
-    const where = req.isManagement
-      ? ""
-      : department?.id
-        ? "WHERE itl.from_department_id = $1 OR itl.to_department_id = $1"
-        : "WHERE false";
-    if (!req.isManagement && department?.id) values.push(department.id);
+    const conditions = [];
+    if (req.isManagement) {
+      if (department_id && department_id !== "all") {
+        values.push(department_id);
+        conditions.push(
+          `(itl.from_department_id = $${values.length} OR itl.to_department_id = $${values.length})`,
+        );
+      }
+    } else if (department?.id) {
+      values.push(department.id);
+      conditions.push(
+        `(itl.from_department_id = $${values.length} OR itl.to_department_id = $${values.length})`,
+      );
+    } else {
+      conditions.push("false");
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const { rows } = await pool.query(
       `SELECT
          itl.id,
          itl.reference,
+         itl.from_department_id,
+         itl.to_department_id,
          fd.name AS from_department,
+         fd.type AS from_department_type,
          td.name AS to_department,
+         td.type AS to_department_type,
          inv.part_name,
          itl.quantity,
          itl.unit_cost,
          itl.amount,
          itl.status,
+         itl.accounting_enabled,
+         itl.accounting_posted_at,
          itl.created_at,
          itl.confirmed_at
        FROM internal_transfer_ledger itl
@@ -7619,15 +7767,17 @@ async function postApprovedTransferLedger(client, transfer, quantity) {
   await client.query(
     `INSERT INTO internal_transfer_ledger
        (transfer_id, reference, from_department_id, to_department_id, part_id,
-        quantity, unit_cost, amount, status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'in_transit')
-     ON CONFLICT (reference) DO UPDATE SET
-       from_department_id = EXCLUDED.from_department_id,
-       to_department_id = EXCLUDED.to_department_id,
-       quantity = EXCLUDED.quantity,
-       unit_cost = EXCLUDED.unit_cost,
-       amount = EXCLUDED.amount,
-       status = EXCLUDED.status`,
+        quantity, unit_cost, amount, status, accounting_enabled)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'in_transit',false)
+      ON CONFLICT (reference) DO UPDATE SET
+        from_department_id = EXCLUDED.from_department_id,
+        to_department_id = EXCLUDED.to_department_id,
+        quantity = EXCLUDED.quantity,
+        unit_cost = EXCLUDED.unit_cost,
+        amount = EXCLUDED.amount,
+        status = EXCLUDED.status,
+        accounting_enabled = false,
+        accounting_posted_at = NULL`,
     [
       transfer.id,
       `TRF-${transfer.id}`,
@@ -7639,23 +7789,121 @@ async function postApprovedTransferLedger(client, transfer, quantity) {
       amount,
     ],
   );
+}
 
-  await postJournalEntries(
-    [
-      {
-        date: todaySql(),
-        reference: `TRF-${transfer.id}`,
-        description: "Internal inventory transfer approved at C.2 price",
-        debit: "Interdepartment Receivable",
-        credit: "Inventory",
-        amount,
-        type: "internal_transfer",
-        module: "inventory",
-        departmentId: transfer.from_department_id || null,
-      },
-    ],
-    client,
+async function transferJournalExists(
+  db,
+  reference,
+  debit,
+  credit,
+  departmentId,
+) {
+  const { rows } = await db.query(
+    `SELECT 1
+     FROM journal_entries
+     WHERE reference = $1
+       AND debit_account = $2
+       AND credit_account = $3
+       AND COALESCE(department_id, 0) = COALESCE($4::int, 0)
+       AND entry_type = 'internal_transfer'
+     LIMIT 1`,
+    [reference, debit, credit, departmentId || null],
   );
+  return rows.length > 0;
+}
+
+async function postConfirmedTransferAccounting(client, transfer, amount) {
+  await ensureJournalEntryTypes();
+  const transferAmount = money(amount);
+  const fromDepartmentId = transfer.from_department_id || null;
+  const toDepartmentId = transfer.to_department_id || null;
+  if (
+    transferAmount <= 0 ||
+    !fromDepartmentId ||
+    !toDepartmentId ||
+    Number(fromDepartmentId) === Number(toDepartmentId)
+  ) {
+    return false;
+  }
+
+  const reference = `TRF-${transfer.id}`;
+  await client.query(
+    `INSERT INTO internal_transfer_ledger
+       (transfer_id, reference, from_department_id, to_department_id, part_id,
+        quantity, unit_cost, amount, status, accounting_enabled,
+        accounting_posted_at, confirmed_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'received',true,NOW(),NOW())
+     ON CONFLICT (reference) DO UPDATE SET
+       from_department_id = EXCLUDED.from_department_id,
+       to_department_id = EXCLUDED.to_department_id,
+       quantity = EXCLUDED.quantity,
+       unit_cost = EXCLUDED.unit_cost,
+       amount = EXCLUDED.amount,
+       status = 'received',
+       accounting_enabled = true,
+       accounting_posted_at = COALESCE(
+         internal_transfer_ledger.accounting_posted_at,
+         NOW()
+       ),
+       confirmed_at = COALESCE(internal_transfer_ledger.confirmed_at, NOW())`,
+    [
+      transfer.id,
+      reference,
+      fromDepartmentId,
+      toDepartmentId,
+      transfer.part_id,
+      positiveQuantity(transfer.quantity),
+      money(transfer.unit_cost),
+      transferAmount,
+    ],
+  );
+
+  const entries = [];
+  if (
+    !(await transferJournalExists(
+      client,
+      reference,
+      "Interdepartment Receivable",
+      "Inventory",
+      fromDepartmentId,
+    ))
+  ) {
+    entries.push({
+      date: todaySql(),
+      reference,
+      description: "Interdepartment receivable from confirmed stock transfer",
+      debit: "Interdepartment Receivable",
+      credit: "Inventory",
+      amount: transferAmount,
+      type: "internal_transfer",
+      module: "inventory",
+      departmentId: fromDepartmentId,
+    });
+  }
+  if (
+    !(await transferJournalExists(
+      client,
+      reference,
+      "Inventory",
+      "Interdepartment Payable",
+      toDepartmentId,
+    ))
+  ) {
+    entries.push({
+      date: todaySql(),
+      reference,
+      description: "Interdepartment payable from confirmed stock transfer",
+      debit: "Inventory",
+      credit: "Interdepartment Payable",
+      amount: transferAmount,
+      type: "internal_transfer",
+      module: "inventory",
+      departmentId: toDepartmentId,
+    });
+  }
+
+  await postJournalEntries(entries, client);
+  return true;
 }
 
 app.post("/api/transfers", requireAuth, async (req, res) => {
@@ -8120,31 +8368,21 @@ app.put("/api/transfers/:id/confirm", requireAuth, async (req, res) => {
     const transferAmount = money(
       t.transfer_amount || Number(t.quantity) * Number(t.unit_cost || 0),
     );
+    const accountingEnabled = await internalTransferAccountingEnabled(client);
     await client.query(
       `UPDATE internal_transfer_ledger
        SET status = 'received',
-           confirmed_at = NOW()
+           confirmed_at = NOW(),
+           accounting_enabled = accounting_enabled AND $2::boolean
        WHERE reference = $1`,
-      [`TRF-${id}`],
+      [`TRF-${id}`, accountingEnabled],
     );
-    if (transferAmount > 0) {
-      await postJournalEntries(
-        [
-          {
-            date: todaySql(),
-            reference: `TRF-${id}`,
-            description:
-              "Receiving department inventory recognized at C.2 price",
-            debit: "Inventory",
-            credit: "Interdepartment Payable",
-            amount: transferAmount,
-            type: "internal_transfer",
-            module: "inventory",
-            departmentId: t.to_department_id || req.user.department_id || null,
-          },
-        ],
-        client,
-      );
+    if (
+      accountingEnabled &&
+      transferAmount > 0 &&
+      Number(t.from_department_id) !== Number(t.to_department_id)
+    ) {
+      await postConfirmedTransferAccounting(client, t, transferAmount);
     }
 
     await client.query("COMMIT");

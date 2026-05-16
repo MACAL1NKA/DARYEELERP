@@ -43,6 +43,7 @@ export interface AppSettings {
   sidebar_text: string;
   accent_color: string;
   header_bg: string;
+  internal_transfer_accounting_enabled: boolean;
 }
 
 export type PermissionMatrix = Record<string, Record<ModuleName, boolean>>;
@@ -126,9 +127,9 @@ export const DEFAULT_PERMISSIONS: PermissionMatrix = {
   },
   store: {
     dashboard: true,
-    cashier: false,
-    cash_sales: false,
-    credit_sales: false,
+    cashier: true,
+    cash_sales: true,
+    credit_sales: true,
     inventory: true,
     accounting: false,
     ledgers: false,
@@ -170,6 +171,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   sidebar_text: "#94a3b8",
   accent_color: "#2563eb",
   header_bg: "#ffffff",
+  internal_transfer_accounting_enabled: true,
 };
 
 // ─── Context shape ─────────────────────────────────────────────────

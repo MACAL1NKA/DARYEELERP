@@ -59,14 +59,21 @@ interface Supplier {
 interface InternalTransferLedger {
   id: number;
   reference: string;
+  from_department_id?: number | null;
+  to_department_id?: number | null;
   from_department?: string;
+  from_department_type?: string;
   to_department?: string;
+  to_department_type?: string;
   part_name?: string;
   quantity: number;
   unit_cost: number;
   amount: number;
   status: string;
+  accounting_enabled?: boolean;
+  accounting_posted_at?: string | null;
   created_at: string;
+  confirmed_at?: string | null;
 }
 
 interface Customer {
@@ -106,6 +113,7 @@ interface ChartAccount {
 
 interface CustomerLedger {
   id: number;
+  ledger_type?: "customer" | "internal_receivable";
   name: string;
   phone?: string;
   email?: string;
@@ -121,6 +129,8 @@ interface CustomerLedger {
   overdue: number;
   count: number;
   invoices: CreditInvoice[];
+  transfers?: InternalTransferLedger[];
+  owner_department_name?: string | null;
 }
 
 interface CashLedgerTransaction {
@@ -324,7 +334,7 @@ async function readApiResponse(res: Response) {
 
 export default function Ledgers() {
   const authFetch = useAuthFetch();
-  const { canManageUsers, isManagement } = useAuth();
+  const { canManageUsers, isManagement, user } = useAuth();
   const departmentFilter = useDepartmentFilter();
   const [activeTab, setActiveTab] = useState<Tab>("ar");
   const [invoices, setInvoices] = useState<CreditInvoice[]>([]);
@@ -398,6 +408,9 @@ export default function Ledgers() {
       const journalParams = new URLSearchParams();
       if (selectedDepartmentQuery)
         journalParams.set("department_id", selectedDepartmentQuery);
+      const transferParams = new URLSearchParams();
+      if (selectedDepartmentQuery)
+        transferParams.set("department_id", selectedDepartmentQuery);
       const [
         cashRes,
         creditRes,
@@ -415,7 +428,11 @@ export default function Ledgers() {
         ),
         authFetch(`${API_BASE_URL}/api/customers?${customerParams.toString()}`),
         authFetch(`${API_BASE_URL}/api/suppliers?include_inactive=true`),
-        authFetch(`${API_BASE_URL}/api/internal-transfer-ledger`),
+        authFetch(
+          `${API_BASE_URL}/api/internal-transfer-ledger${
+            transferParams.toString() ? `?${transferParams.toString()}` : ""
+          }`,
+        ),
         authFetch(
           `${API_BASE_URL}/api/journal-entries${
             journalParams.toString() ? `?${journalParams.toString()}` : ""
@@ -440,6 +457,39 @@ export default function Ledgers() {
   }, [load]);
 
   const monthKey = todayYmd().slice(0, 7);
+  const activeDepartmentId =
+    selectedDepartmentQuery && selectedDepartmentQuery !== "all"
+      ? Number(selectedDepartmentQuery)
+      : !isManagement
+        ? user?.department_id || null
+        : null;
+  const accountingTransfers = useMemo(
+    () =>
+      internalTransfers.filter(
+        (transfer) =>
+          transfer.accounting_enabled &&
+          String(transfer.status || "").toLowerCase() === "received",
+      ),
+    [internalTransfers],
+  );
+  const internalReceivableTransfers = useMemo(
+    () =>
+      accountingTransfers.filter(
+        (transfer) =>
+          !activeDepartmentId ||
+          Number(transfer.from_department_id) === Number(activeDepartmentId),
+      ),
+    [accountingTransfers, activeDepartmentId],
+  );
+  const internalPayableTransfers = useMemo(
+    () =>
+      accountingTransfers.filter(
+        (transfer) =>
+          !activeDepartmentId ||
+          Number(transfer.to_department_id) === Number(activeDepartmentId),
+      ),
+    [accountingTransfers, activeDepartmentId],
+  );
 
   const customerLedgers = useMemo(() => {
     const map = new Map<number, CustomerLedger>();
@@ -496,15 +546,68 @@ export default function Ledgers() {
       current.invoices.push(invoice);
       map.set(key, current);
     });
+    const internalMap = new Map<number, CustomerLedger>();
+    internalReceivableTransfers.forEach((transfer) => {
+      const fromId = Number(transfer.from_department_id || 0);
+      const toId = Number(transfer.to_department_id || 0);
+      const key = -Math.abs(fromId * 100000 + toId || transfer.id);
+      const ownerName = transfer.from_department || "Sending department";
+      const counterpartyName = transfer.to_department || "Receiving department";
+      const displayName =
+        isManagement && !activeDepartmentId
+          ? `${counterpartyName} from ${ownerName}`
+          : counterpartyName;
+      const current =
+        internalMap.get(key) ||
+        ({
+          id: key,
+          ledger_type: "internal_receivable",
+          name: displayName,
+          credit_limit: 0,
+          current_balance: 0,
+          is_active: true,
+          department_id: transfer.from_department_id,
+          department_name: ownerName,
+          department_type: transfer.from_department_type,
+          total: 0,
+          open: 0,
+          overdue: 0,
+          count: 0,
+          invoices: [],
+          transfers: [],
+          owner_department_name: ownerName,
+        } as CustomerLedger);
+      current.total += Number(transfer.amount || 0);
+      current.open += Number(transfer.amount || 0);
+      current.count += 1;
+      current.transfers = [...(current.transfers || []), transfer];
+      internalMap.set(key, current);
+    });
     return Array.from(map.values()).sort(
       (a, b) =>
         Number(b.is_active) - Number(a.is_active) ||
         b.open - a.open ||
         a.name.localeCompare(b.name),
+    ).concat(
+      Array.from(internalMap.values()).sort(
+        (a, b) => b.open - a.open || a.name.localeCompare(b.name),
+      ),
     );
-  }, [customers, invoices]);
+  }, [
+    activeDepartmentId,
+    customers,
+    internalReceivableTransfers,
+    invoices,
+    isManagement,
+  ]);
 
-  const arOpen = invoices.reduce((sum, invoice) => sum + Number(invoice.balance_due || 0), 0);
+  const internalReceivableTotal = internalReceivableTransfers.reduce(
+    (sum, transfer) => sum + Number(transfer.amount || 0),
+    0,
+  );
+  const arOpen =
+    invoices.reduce((sum, invoice) => sum + Number(invoice.balance_due || 0), 0) +
+    internalReceivableTotal;
   const arOverdue = customerLedgers.reduce((sum, ledger) => sum + ledger.overdue, 0);
   const thisMonth = invoices
     .filter((invoice) => invoice.invoice_date?.slice(0, 7) === monthKey)
@@ -528,6 +631,8 @@ export default function Ledgers() {
   const filteredCustomers = customerLedgers.filter((ledger) => {
     const haystack = `${ledger.name} ${ledger.phone || ""} ${ledger.email || ""} ${
       ledger.address || ""
+    } ${
+      ledger.owner_department_name || ""
     }`.toLowerCase();
     const matchesStatus =
       customerStatusFilter === "all" ||
@@ -538,6 +643,12 @@ export default function Ledgers() {
 
   const ledgerInvoices = (selectedLedger?.invoices || []).filter((invoice) => {
     const date = invoice.invoice_date || "";
+    if (periodMode === "month") return date.slice(0, 7) === periodMonth;
+    if (periodMode === "year") return date.slice(0, 4) === periodYear;
+    return true;
+  });
+  const ledgerTransfers = (selectedLedger?.transfers || []).filter((transfer) => {
+    const date = (transfer.confirmed_at || transfer.created_at || "").slice(0, 10);
     if (periodMode === "month") return date.slice(0, 7) === periodMonth;
     if (periodMode === "year") return date.slice(0, 4) === periodYear;
     return true;
@@ -1259,8 +1370,15 @@ export default function Ledgers() {
                             {ledger.name}
                           </p>
                           <p className="mt-1 text-[11px] font-bold text-slate-400">
-                            {ledger.phone || ledger.email || "No contact"} / {ledger.count} invoices
+                            {ledger.ledger_type === "internal_receivable"
+                              ? `${ledger.owner_department_name || "Internal"} / ${ledger.count} transfers`
+                              : `${ledger.phone || ledger.email || "No contact"} / ${ledger.count} invoices`}
                           </p>
+                          {ledger.ledger_type === "internal_receivable" && (
+                            <span className="mt-2 inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-extrabold uppercase text-emerald-700 ring-1 ring-emerald-100">
+                              Internal AR
+                            </span>
+                          )}
                           {isManagement && (
                             <div className="mt-2">
                               <DepartmentBadge
@@ -1276,15 +1394,17 @@ export default function Ledgers() {
                         </p>
                       </div>
                     </button>
-                    <div className="mt-3 flex justify-end">
-                      <button
-                        onClick={() => editCustomer(ledger)}
-                        disabled={!canManageUsers}
-                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-[10px] font-extrabold text-slate-600 hover:border-blue-200 hover:text-blue-600 disabled:opacity-50"
-                      >
-                        Edit
-                      </button>
-                    </div>
+                    {ledger.ledger_type !== "internal_receivable" && (
+                      <div className="mt-3 flex justify-end">
+                        <button
+                          onClick={() => editCustomer(ledger)}
+                          disabled={!canManageUsers}
+                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-[10px] font-extrabold text-slate-600 hover:border-blue-200 hover:text-blue-600 disabled:opacity-50"
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1316,21 +1436,25 @@ export default function Ledgers() {
                           )}
                         </div>
                         <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
-                          Customer statement / IFRS 9 receivable ledger
+                          {selectedLedger.ledger_type === "internal_receivable"
+                            ? "Internal department receivable ledger"
+                            : "Customer statement / IFRS 9 receivable ledger"}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          onClick={() => toggleCustomer(selectedLedger)}
-                          disabled={!canManageUsers}
-                          className={`h-9 rounded-lg px-4 text-xs font-extrabold uppercase disabled:opacity-50 ${
-                            selectedLedger.is_active
-                              ? "bg-green-100 text-green-700 ring-1 ring-green-200"
-                              : "bg-slate-100 text-slate-500 ring-1 ring-slate-200"
-                          }`}
-                        >
-                          {selectedLedger.is_active ? "Active" : "Blocked"}
-                        </button>
+                        {selectedLedger.ledger_type !== "internal_receivable" && (
+                          <button
+                            onClick={() => toggleCustomer(selectedLedger)}
+                            disabled={!canManageUsers}
+                            className={`h-9 rounded-lg px-4 text-xs font-extrabold uppercase disabled:opacity-50 ${
+                              selectedLedger.is_active
+                                ? "bg-green-100 text-green-700 ring-1 ring-green-200"
+                                : "bg-slate-100 text-slate-500 ring-1 ring-slate-200"
+                            }`}
+                          >
+                            {selectedLedger.is_active ? "Active" : "Blocked"}
+                          </button>
+                        )}
                         {(["all", "month", "year"] as const).map((mode) => (
                           <button
                             key={mode}
@@ -1365,10 +1489,14 @@ export default function Ledgers() {
                     <div className="mt-4 grid grid-cols-3 gap-3 text-right">
                       <div>
                         <p className="text-[10px] font-bold uppercase text-slate-400">
-                          Invoices
+                          {selectedLedger.ledger_type === "internal_receivable"
+                            ? "Transfers"
+                            : "Invoices"}
                         </p>
                         <p className="font-mono text-sm font-extrabold">
-                          {ledgerInvoices.length}
+                          {selectedLedger.ledger_type === "internal_receivable"
+                            ? ledgerTransfers.length
+                            : ledgerInvoices.length}
                         </p>
                       </div>
                       <div>
@@ -1376,7 +1504,20 @@ export default function Ledgers() {
                           Total
                         </p>
                         <p className="font-mono text-sm font-extrabold">
-                          ${fmt(ledgerInvoices.reduce((sum, inv) => sum + Number(inv.total_amount || 0), 0))}
+                          $
+                          {fmt(
+                            selectedLedger.ledger_type === "internal_receivable"
+                              ? ledgerTransfers.reduce(
+                                  (sum, transfer) =>
+                                    sum + Number(transfer.amount || 0),
+                                  0,
+                                )
+                              : ledgerInvoices.reduce(
+                                  (sum, inv) =>
+                                    sum + Number(inv.total_amount || 0),
+                                  0,
+                                ),
+                          )}
                         </p>
                       </div>
                       <div>
@@ -1384,95 +1525,174 @@ export default function Ledgers() {
                           Open
                         </p>
                         <p className="font-mono text-sm font-extrabold text-blue-600">
-                          ${fmt(ledgerInvoices.reduce((sum, inv) => sum + Number(inv.balance_due || 0), 0))}
+                          $
+                          {fmt(
+                            selectedLedger.ledger_type === "internal_receivable"
+                              ? ledgerTransfers.reduce(
+                                  (sum, transfer) =>
+                                    sum + Number(transfer.amount || 0),
+                                  0,
+                                )
+                              : ledgerInvoices.reduce(
+                                  (sum, inv) =>
+                                    sum + Number(inv.balance_due || 0),
+                                  0,
+                                ),
+                          )}
                         </p>
                       </div>
                     </div>
                   </div>
                   <div className="max-h-[520px] overflow-auto">
-                    <table className="w-full min-w-[760px] text-left">
-                      <thead className="sticky top-0 border-b border-slate-200 bg-white">
-                        <tr>
-                          <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
-                            Invoice
-                          </th>
-                          <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
-                            Dates
-                          </th>
-                          {isManagement && (
-                            <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
-                              Department
-                            </th>
-                          )}
-                          <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
-                            Aging
-                          </th>
-                          <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
-                            Amount
-                          </th>
-                          <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
-                            Paid
-                          </th>
-                          <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
-                            Balance
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {ledgerInvoices.map((invoice) => (
-                          <tr key={invoice.id} className="hover:bg-blue-50/30">
-                            <td className="px-5 py-3">
-                              <p className="font-mono text-sm font-extrabold text-slate-900">
-                                {invoice.serial_no}
-                              </p>
-                              <p className="text-[10px] font-bold uppercase text-slate-400">
-                                {invoice.status}
-                              </p>
-                            </td>
-                            <td className="px-5 py-3 text-xs font-semibold text-slate-500">
-                              <p>{invoice.invoice_date?.slice(0, 10)}</p>
-                              <p className="text-slate-400">Due {invoice.due_date?.slice(0, 10) || "-"}</p>
-                            </td>
-                            {isManagement && (
-                              <td className="px-5 py-3">
-                                <DepartmentBadge
-                                  name={invoice.department_name}
-                                  type={invoice.department_type}
-                                  compact
-                                />
-                              </td>
-                            )}
-                            <td className="px-5 py-3">
-                              <span
-                                className={`rounded-full px-3 py-1 text-[10px] font-extrabold uppercase ${
-                                  daysLate(invoice.due_date) > 0
-                                    ? "bg-red-50 text-red-600"
-                                    : "bg-green-50 text-green-700"
-                                }`}
-                              >
-                                {agingBucket(invoice)}
-                              </span>
-                            </td>
-                            <td className="px-5 py-3 text-right font-mono text-sm">
-                              ${fmt(invoice.total_amount)}
-                            </td>
-                            <td className="px-5 py-3 text-right font-mono text-sm">
-                              ${fmt(invoice.amount_paid)}
-                            </td>
-                            <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-blue-600">
-                              ${fmt(invoice.balance_due)}
-                            </td>
-                          </tr>
-                        ))}
-                        {ledgerInvoices.length === 0 && (
+                    {selectedLedger.ledger_type === "internal_receivable" ? (
+                      <table className="w-full min-w-[760px] text-left">
+                        <thead className="sticky top-0 border-b border-slate-200 bg-white">
                           <tr>
-                            <td colSpan={isManagement ? 7 : 6} className="px-5 py-12 text-center text-sm font-bold text-slate-400">
-                              No invoices found for this period.
-                            </td>
+                            <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                              Transfer
+                            </th>
+                            <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                              Departments
+                            </th>
+                            <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                              Inventory
+                            </th>
+                            <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                              Amount
+                            </th>
+                            <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                              Status
+                            </th>
                           </tr>
-                        )}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {ledgerTransfers.map((transfer) => (
+                            <tr key={transfer.id} className="hover:bg-blue-50/30">
+                              <td className="px-5 py-3">
+                                <p className="font-mono text-sm font-extrabold text-slate-900">
+                                  {transfer.reference}
+                                </p>
+                                <p className="text-[10px] font-bold uppercase text-slate-400">
+                                  {(transfer.confirmed_at || transfer.created_at || "").slice(0, 10)}
+                                </p>
+                              </td>
+                              <td className="px-5 py-3 text-xs font-semibold text-slate-600">
+                                <p>{transfer.from_department || "Sender"}</p>
+                                <p className="text-slate-400">
+                                  To {transfer.to_department || "Receiver"}
+                                </p>
+                              </td>
+                              <td className="px-5 py-3 text-xs font-semibold text-slate-600">
+                                <p>{transfer.part_name || "Inventory transfer"}</p>
+                                <p className="font-mono text-slate-400">
+                                  {Number(transfer.quantity).toFixed(2)} @ $
+                                  {fmt(Number(transfer.unit_cost))}
+                                </p>
+                              </td>
+                              <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-blue-600">
+                                ${fmt(Number(transfer.amount))}
+                              </td>
+                              <td className="px-5 py-3 text-right">
+                                <span className="rounded-full bg-emerald-100 px-3 py-1.5 text-[10px] font-extrabold uppercase text-emerald-700">
+                                  {transfer.status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                          {ledgerTransfers.length === 0 && (
+                            <tr>
+                              <td colSpan={5} className="px-5 py-12 text-center text-sm font-bold text-slate-400">
+                                No internal receivable transfers found for this period.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    ) : (
+                      <table className="w-full min-w-[760px] text-left">
+                        <thead className="sticky top-0 border-b border-slate-200 bg-white">
+                          <tr>
+                            <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                              Invoice
+                            </th>
+                            <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                              Dates
+                            </th>
+                            {isManagement && (
+                              <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                                Department
+                              </th>
+                            )}
+                            <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                              Aging
+                            </th>
+                            <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                              Amount
+                            </th>
+                            <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                              Paid
+                            </th>
+                            <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                              Balance
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {ledgerInvoices.map((invoice) => (
+                            <tr key={invoice.id} className="hover:bg-blue-50/30">
+                              <td className="px-5 py-3">
+                                <p className="font-mono text-sm font-extrabold text-slate-900">
+                                  {invoice.serial_no}
+                                </p>
+                                <p className="text-[10px] font-bold uppercase text-slate-400">
+                                  {invoice.status}
+                                </p>
+                              </td>
+                              <td className="px-5 py-3 text-xs font-semibold text-slate-500">
+                                <p>{invoice.invoice_date?.slice(0, 10)}</p>
+                                <p className="text-slate-400">Due {invoice.due_date?.slice(0, 10) || "-"}</p>
+                              </td>
+                              {isManagement && (
+                                <td className="px-5 py-3">
+                                  <DepartmentBadge
+                                    name={invoice.department_name}
+                                    type={invoice.department_type}
+                                    compact
+                                  />
+                                </td>
+                              )}
+                              <td className="px-5 py-3">
+                                <span
+                                  className={`rounded-full px-3 py-1 text-[10px] font-extrabold uppercase ${
+                                    daysLate(invoice.due_date) > 0
+                                      ? "bg-red-50 text-red-600"
+                                      : "bg-green-50 text-green-700"
+                                  }`}
+                                >
+                                  {agingBucket(invoice)}
+                                </span>
+                              </td>
+                              <td className="px-5 py-3 text-right font-mono text-sm">
+                                ${fmt(invoice.total_amount)}
+                              </td>
+                              <td className="px-5 py-3 text-right font-mono text-sm">
+                                ${fmt(invoice.amount_paid)}
+                              </td>
+                              <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-blue-600">
+                                ${fmt(invoice.balance_due)}
+                              </td>
+                            </tr>
+                          ))}
+                          {ledgerInvoices.length === 0 && (
+                            <tr>
+                              <td colSpan={isManagement ? 7 : 6} className="px-5 py-12 text-center text-sm font-bold text-slate-400">
+                                No invoices found for this period.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    )}
                   </div>
                 </div>
               )}
@@ -1654,7 +1874,7 @@ export default function Ledgers() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-emerald-100 bg-white">
-                    {internalTransfers.map((transfer) => (
+                    {internalPayableTransfers.map((transfer) => (
                       <tr key={transfer.id} className="hover:bg-emerald-50/40">
                         <td className="px-5 py-3">
                           <p className="text-sm font-extrabold text-slate-900">
@@ -1683,7 +1903,7 @@ export default function Ledgers() {
                         </td>
                       </tr>
                     ))}
-                    {internalTransfers.length === 0 && (
+                    {internalPayableTransfers.length === 0 && (
                       <tr>
                         <td colSpan={5} className="px-5 py-8 text-center text-xs font-bold text-slate-400">
                           No internal department transfer ledger entries yet.

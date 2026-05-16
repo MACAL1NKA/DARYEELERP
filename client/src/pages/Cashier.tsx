@@ -72,7 +72,7 @@ function MethodBadge({ method }: { method?: string | null }) {
 export default function Cashier() {
   const authFetch = useAuthFetch();
   const { isManagement } = useAuth();
-  const departmentFilter = useDepartmentFilter({ types: ["selling"] });
+  const departmentFilter = useDepartmentFilter({ types: ["selling", "store"] });
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [pending, setPending] = useState<CashSale[]>([]);
   const [approved, setApproved] = useState<CashSale[]>([]);
