@@ -77,6 +77,18 @@ interface StockLevel {
   selling_price: string;
 }
 
+interface TransferLineItem {
+  part_id: number;
+  quantity: number;
+}
+
+interface TransferPayload {
+  from_location_id: number;
+  to_location_id: number;
+  items: TransferLineItem[];
+  notes: string;
+}
+
 interface Transfer {
   id: number;
   from_location: string;
@@ -692,13 +704,7 @@ function TransferModal({
   locations: Location[];
   authFetch: any;
   onClose: () => void;
-  onSubmit: (d: {
-    part_id: number;
-    from_location_id: number;
-    to_location_id: number;
-    quantity: number;
-    notes: string;
-  }) => Promise<void>;
+  onSubmit: (d: TransferPayload) => Promise<void>;
   submitting: boolean;
 }) {
   const [fromId, setFromId] = useState("");
@@ -711,6 +717,14 @@ function TransferModal({
   const [loadingParts, setLoadingParts] = useState(false);
   const [partSearch, setPartSearch] = useState("");
   const [showPartDropdown, setShowPartDropdown] = useState(false);
+  const [selectedItems, setSelectedItems] = useState<
+    {
+      part_id: number;
+      part_name: string;
+      quantity: number;
+      available: number;
+    }[]
+  >([]);
 
   // Abort controller for location stock fetch
   const abortRef = useRef<AbortController | null>(null);
@@ -722,6 +736,7 @@ function TransferModal({
       setPartId("");
       setPartSearch("");
       setShowPartDropdown(false);
+      setSelectedItems([]);
       return;
     }
 
@@ -734,6 +749,7 @@ function TransferModal({
     setQuantity("");
     setPartSearch("");
     setShowPartDropdown(false);
+    setSelectedItems([]);
 
     authFetch(`${API_BASE_URL}/api/stock-levels?location_id=${fromId}`, {
       signal,
@@ -756,8 +772,12 @@ function TransferModal({
   }, [fromId, authFetch]);
 
   const selectedPart = availableParts.find((p) => p.part_id === Number(partId));
+  const selectedItemIds = new Set(
+    selectedItems.map((item) => Number(item.part_id)),
+  );
   const partsWithStock = availableParts.filter((p) => p.quantity > 0);
   const filteredTransferParts = partsWithStock.filter((part) => {
+    if (selectedItemIds.has(Number(part.part_id))) return false;
     const query = partSearch.trim().toLowerCase();
     if (!query || query === "*") return true;
     const compactName = part.part_name.toLowerCase().replace(/[-_\s]+/g, "");
@@ -802,29 +822,70 @@ function TransferModal({
     [authFetch, fromId],
   );
 
+  const totalSelectedQuantity = selectedItems.reduce(
+    (sum, item) => sum + Number(item.quantity || 0),
+    0,
+  );
+
+  const handleAddItem = () => {
+    if (!selectedPart || !quantity) {
+      setErr("Select an item and enter quantity before adding it.");
+      return;
+    }
+    const qty = Number(quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setErr("Quantity must be at least 1.");
+      return;
+    }
+    if (qty > Number(selectedPart.quantity)) {
+      setErr(`Only ${selectedPart.quantity} units available at source.`);
+      return;
+    }
+    setSelectedItems((prev) => [
+      ...prev,
+      {
+        part_id: selectedPart.part_id,
+        part_name: selectedPart.part_name,
+        quantity: qty,
+        available: Number(selectedPart.quantity),
+      },
+    ]);
+    setPartId("");
+    setPartSearch("");
+    setQuantity("");
+    setShowPartDropdown(false);
+    setErr("");
+  };
+
   const handleSubmit = async () => {
-    if (!partId || !fromId || !toId || !quantity) {
-      setErr("All fields are required.");
+    if (!fromId || !toId) {
+      setErr("Source and destination are required.");
       return;
     }
     if (fromId === toId) {
       setErr("Source and destination must differ.");
       return;
     }
-    if (Number(quantity) < 1) {
-      setErr("Quantity must be at least 1.");
+    if (selectedItems.length === 0) {
+      setErr("Add at least one item to the transfer list.");
       return;
     }
-    if (selectedPart && Number(quantity) > selectedPart.quantity) {
-      setErr(`Only ${selectedPart.quantity} units available at source.`);
-      return;
+    for (const item of selectedItems) {
+      const latest = availableParts.find((p) => p.part_id === item.part_id);
+      const available = Number(latest?.quantity ?? item.available);
+      if (Number(item.quantity) > available) {
+        setErr(`Only ${available} units available for ${item.part_name}.`);
+        return;
+      }
     }
     setErr("");
     await onSubmit({
-      part_id: Number(partId),
       from_location_id: Number(fromId),
       to_location_id: Number(toId),
-      quantity: Number(quantity),
+      items: selectedItems.map((item) => ({
+        part_id: item.part_id,
+        quantity: item.quantity,
+      })),
       notes,
     });
   };
@@ -835,7 +896,7 @@ function TransferModal({
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-2xl shadow-2xl w-full max-w-lg"
+        className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between p-6 border-b border-slate-200">
@@ -1009,7 +1070,7 @@ function TransferModal({
           )}
 
           <div>
-            <label className="label-sm">Quantity to Transfer</label>
+            <label className="label-sm">Quantity to Add</label>
             <input
               type="number"
               min="1"
@@ -1020,7 +1081,60 @@ function TransferModal({
               placeholder={partId ? "Enter quantity…" : "Select a part first"}
               className="input-field disabled:bg-slate-100 disabled:text-slate-400"
             />
+            <button
+              type="button"
+              onClick={handleAddItem}
+              disabled={!partId || !quantity}
+              className="mt-2 w-full py-2.5 bg-slate-800 text-white rounded-xl text-sm font-bold hover:bg-slate-900 disabled:opacity-40 flex items-center justify-center gap-2"
+            >
+              <Plus size={14} /> Add Item
+            </button>
           </div>
+
+          {selectedItems.length > 0 && (
+            <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <div className="flex items-center justify-between bg-slate-50 px-4 py-2 border-b border-slate-200">
+                <span className="text-[10px] font-bold uppercase text-slate-500 tracking-wider">
+                  Transfer List ({selectedItems.length})
+                </span>
+                <span className="text-xs font-mono font-bold text-blue-700">
+                  {totalSelectedQuantity} PCS
+                </span>
+              </div>
+              <div className="max-h-44 overflow-y-auto divide-y divide-slate-100">
+                {selectedItems.map((item) => (
+                  <div
+                    key={item.part_id}
+                    className="flex items-center gap-3 px-4 py-3"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <p className="truncate text-sm font-bold text-slate-700">
+                        {item.part_name}
+                      </p>
+                      <p className="text-[10px] font-semibold text-slate-400">
+                        Available {item.available} PCS
+                      </p>
+                    </div>
+                    <span className="font-mono text-sm font-extrabold text-slate-800">
+                      {item.quantity} PCS
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedItems((prev) =>
+                          prev.filter((row) => row.part_id !== item.part_id),
+                        )
+                      }
+                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg"
+                      title="Remove item"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="label-sm">Notes (optional)</label>
@@ -1043,7 +1157,9 @@ function TransferModal({
           </button>
           <button
             onClick={handleSubmit}
-            disabled={submitting || !partId || partsWithStock.length === 0}
+            disabled={
+              submitting || selectedItems.length === 0 || partsWithStock.length === 0
+            }
             className="flex-1 py-2.5 bg-blue-600 text-white rounded-xl text-sm font-bold hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-2"
           >
             {submitting ? (
@@ -3770,13 +3886,7 @@ export default function Inventory() {
     }
   };
 
-  const handleCreateTransfer = async (data: {
-    part_id: number;
-    from_location_id: number;
-    to_location_id: number;
-    quantity: number;
-    notes: string;
-  }) => {
+  const handleCreateTransfer = async (data: TransferPayload) => {
     setSubmitting(true);
     try {
       const res = await authFetch(`${API_BASE_URL}/api/transfers`, {
@@ -3786,9 +3896,14 @@ export default function Inventory() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to create transfer");
-      setTransfers((prev) => [json, ...prev]);
+      const createdTransfers = Array.isArray(json) ? json : [json];
+      setTransfers((prev) => [...createdTransfers, ...prev]);
       fetchInventory(searchTerm);
-      showToast("Transfer request created successfully");
+      showToast(
+        createdTransfers.length > 1
+          ? `${createdTransfers.length} transfer items created successfully`
+          : "Transfer request created successfully",
+      );
       setShowTransferModal(false);
     } catch (e: any) {
       showToast(e.message || "Failed to create transfer", "error");

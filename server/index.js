@@ -7592,10 +7592,14 @@ async function postApprovedTransferLedger(client, transfer, quantity) {
 app.post("/api/transfers", requireAuth, async (req, res) => {
   const { part_id, from_location_id, to_location_id, quantity, notes } =
     req.body;
+  const isBatchRequest = Array.isArray(req.body.items);
+  const rawItems = isBatchRequest
+    ? req.body.items
+    : [{ part_id, quantity }];
 
-  if (!part_id || !from_location_id || !to_location_id || !quantity) {
+  if (!from_location_id || !to_location_id || !rawItems.length) {
     return res.status(400).json({
-      error: "part_id, from_location_id, to_location_id, quantity required",
+      error: "from_location_id, to_location_id, and at least one item required",
     });
   }
   if (Number(from_location_id) === Number(to_location_id)) {
@@ -7603,7 +7607,27 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
       .status(400)
       .json({ error: "Source and destination must differ" });
   }
-  const qty = positiveQuantity(quantity);
+
+  const itemTotals = new Map();
+  for (const item of rawItems) {
+    if (!item?.part_id || item.quantity === undefined || item.quantity === "") {
+      return res.status(400).json({
+        error: "Each transfer item requires part_id and quantity",
+      });
+    }
+    const itemPartId = Number(item.part_id);
+    if (!Number.isInteger(itemPartId) || itemPartId <= 0) {
+      return res.status(400).json({ error: "Invalid transfer item part_id" });
+    }
+    const itemQty = positiveQuantity(item.quantity);
+    itemTotals.set(itemPartId, money((itemTotals.get(itemPartId) || 0) + itemQty));
+  }
+  const transferItems = Array.from(itemTotals.entries()).map(
+    ([itemPartId, itemQty]) => ({
+      part_id: itemPartId,
+      quantity: itemQty,
+    }),
+  );
 
   const client = await pool.connect();
   try {
@@ -7641,38 +7665,6 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
       }
     }
 
-    const stockRes = await client.query(
-      `SELECT quantity, part_name, cost_two_price
-       FROM inventory
-       WHERE id = $1
-       FOR UPDATE`,
-      [part_id],
-    );
-    if (!stockRes.rows.length) throw httpError(404, "Part not found");
-
-    const sourceStockRes = await client.query(
-      `SELECT quantity
-       FROM stock_levels
-       WHERE part_id = $1 AND location_id = $2
-       FOR UPDATE`,
-      [part_id, from_location_id],
-    );
-    const sourceQty = Number(sourceStockRes.rows[0]?.quantity || 0);
-    if (sourceQty < qty) {
-      throw httpError(
-        409,
-        `Insufficient source location stock. Available: ${sourceQty}`,
-      );
-    }
-
-    const transferUnitCost = money(stockRes.rows[0].cost_two_price);
-    if (transferUnitCost <= 0) {
-      throw httpError(
-        409,
-        "C.2 price is required before transferring inventory",
-      );
-    }
-    const transferAmount = money(qty * transferUnitCost);
     const isSourceDepartmentAction =
       fromDepartmentId &&
       userDepartment?.id &&
@@ -7683,45 +7675,101 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
       (Number(fromDepartmentId) === Number(toDepartmentId) &&
         Number(fromDepartmentId) === Number(userDepartment?.id));
 
-    const { rows } = await client.query(
-      `INSERT INTO transfers
-         (part_id, from_location_id, to_location_id, quantity, status, notes,
-          created_by, unit_cost, transfer_amount, from_department_id,
-          to_department_id, requested_by_department_id, approved_quantity,
-          approved_by, approved_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-       RETURNING *`,
-      [
-        part_id,
-        from_location_id,
-        to_location_id,
-        qty,
-        autoApprove ? "in_transit" : "requested",
-        notes || null,
-        req.user?.username || "system",
-        transferUnitCost,
-        transferAmount,
-        fromDepartmentId,
-        toDepartmentId,
-        userDepartment?.id || req.user?.department_id || null,
-        autoApprove ? qty : null,
-        autoApprove ? req.user?.username || "system" : null,
-        autoApprove ? new Date() : null,
-      ],
-    );
+    const createdTransfers = [];
+    const itemNames = [];
+    let totalQuantity = 0;
 
-    const transfer = rows[0];
-    if (autoApprove) {
-      await deductTransferStock(
-        client,
-        transfer,
-        qty,
-        req.user?.username || "system",
+    for (const item of transferItems) {
+      const sourceStockRes = await client.query(
+        `SELECT quantity
+         FROM stock_levels
+         WHERE part_id = $1 AND location_id = $2
+         FOR UPDATE`,
+        [item.part_id, from_location_id],
       );
-      await postApprovedTransferLedger(client, transfer, qty);
+      const sourceQty = Number(sourceStockRes.rows[0]?.quantity || 0);
+
+      const stockRes = await client.query(
+        `SELECT quantity, part_name, cost_two_price
+         FROM inventory
+         WHERE id = $1
+         FOR UPDATE`,
+        [item.part_id],
+      );
+      if (!stockRes.rows.length) {
+        throw httpError(404, `Part ${item.part_id} not found`);
+      }
+
+      if (sourceQty < item.quantity) {
+        throw httpError(
+          409,
+          `Insufficient source stock for ${stockRes.rows[0].part_name}. Available: ${sourceQty}`,
+        );
+      }
+
+      const transferUnitCost = money(stockRes.rows[0].cost_two_price);
+      if (transferUnitCost <= 0) {
+        throw httpError(
+          409,
+          `C.2 price is required before transferring ${stockRes.rows[0].part_name}`,
+        );
+      }
+      const transferAmount = money(item.quantity * transferUnitCost);
+
+      const { rows } = await client.query(
+        `INSERT INTO transfers
+           (part_id, from_location_id, to_location_id, quantity, status, notes,
+            created_by, unit_cost, transfer_amount, from_department_id,
+            to_department_id, requested_by_department_id, approved_quantity,
+            approved_by, approved_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         RETURNING *`,
+        [
+          item.part_id,
+          from_location_id,
+          to_location_id,
+          item.quantity,
+          autoApprove ? "in_transit" : "requested",
+          notes || null,
+          req.user?.username || "system",
+          transferUnitCost,
+          transferAmount,
+          fromDepartmentId,
+          toDepartmentId,
+          userDepartment?.id || req.user?.department_id || null,
+          autoApprove ? item.quantity : null,
+          autoApprove ? req.user?.username || "system" : null,
+          autoApprove ? new Date() : null,
+        ],
+      );
+
+      const transfer = rows[0];
+      if (autoApprove) {
+        await deductTransferStock(
+          client,
+          transfer,
+          item.quantity,
+          req.user?.username || "system",
+        );
+        await postApprovedTransferLedger(client, transfer, item.quantity);
+      }
+
+      createdTransfers.push(transfer);
+      itemNames.push(stockRes.rows[0].part_name);
+      totalQuantity += Number(item.quantity);
     }
 
     await client.query("COMMIT");
+
+    const firstTransfer = createdTransfers[0];
+    const reference =
+      createdTransfers.length === 1
+        ? `TRF-${firstTransfer.id}`
+        : `TRF-${firstTransfer.id}+${createdTransfers.length - 1}`;
+    const itemSummary =
+      itemNames.length <= 3
+        ? itemNames.join(", ")
+        : `${itemNames.slice(0, 3).join(", ")} +${itemNames.length - 3} more`;
 
     await logActivity({
       userId: req.user.id,
@@ -7730,14 +7778,17 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
       departmentId: userDepartment?.id || req.user.department_id,
       action: autoApprove ? "CREATE_TRANSFER" : "REQUEST_TRANSFER",
       module: "inventory",
-      reference: `TRF-${transfer.id}`,
+      reference,
       description: autoApprove
-        ? `Approved transfer ${qty}x ${stockRes.rows[0].part_name}`
-        : `Requested transfer ${qty}x ${stockRes.rows[0].part_name}`,
+        ? `Approved transfer of ${createdTransfers.length} item(s), ${totalQuantity} PCS: ${itemSummary}`
+        : `Requested transfer of ${createdTransfers.length} item(s), ${totalQuantity} PCS: ${itemSummary}`,
       ip: req.ip,
     });
 
-    res.status(201).json(await transferFullRow(pool, transfer.id));
+    const fullTransfers = await Promise.all(
+      createdTransfers.map((transfer) => transferFullRow(pool, transfer.id)),
+    );
+    res.status(201).json(isBatchRequest ? fullTransfers : fullTransfers[0]);
   } catch (err) {
     await client.query("ROLLBACK");
     console.error("transfers POST:", err);
