@@ -960,7 +960,7 @@ function NewInvoiceTab({
                       onBlur={() =>
                         setTimeout(() => setActiveSearchIdx(null), 200)
                       }
-                      placeholder="Search inventory..."
+                      placeholder="Search item name or part number..."
                       className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold uppercase outline-none focus:ring-2 focus:ring-blue-500"
                     />
                     {activeSearchIdx === idx && searchResults.length > 0 && (
@@ -982,6 +982,18 @@ function NewInvoiceTab({
                                 className={`text-xs font-bold uppercase ${searchHilight === i ? "text-white" : "text-slate-800"}`}
                               >
                                 {item.part_name}
+                              </p>
+                              <p
+                                className={`text-[10px] ${searchHilight === i ? "text-blue-200" : "text-slate-400"}`}
+                              >
+                                {[
+                                  item.part_number
+                                    ? `PN: ${item.part_number}`
+                                    : null,
+                                  item.brand,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" / ") || `ID: ${item.id}`}
                               </p>
                               <p
                                 className={`text-[10px] ${searchHilight === i ? "text-blue-200" : "text-slate-400"}`}
@@ -1039,7 +1051,7 @@ function NewInvoiceTab({
                           addRow();
                           setTimeout(() => {
                             const all = document.querySelectorAll(
-                              '[placeholder="Search inventory..."]',
+                              '[placeholder="Search item name or part number..."]',
                             );
                             (all[idx + 1] as HTMLInputElement)?.focus();
                           }, 10);

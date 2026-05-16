@@ -42,7 +42,12 @@ interface PartLocation {
 // This is the shape of the "part" object returned by the /api/inventory endpoint.
 interface Part {
   id: number;
+  serial_no?: string;
   part_name: string;
+  description?: string;
+  item_group?: string;
+  part_number?: string;
+  brand?: string;
   quantity: number | string;
   cost_price?: string | null;
   cost_two_price?: string | null;
@@ -607,7 +612,7 @@ export default function StockLookup() {
                   onKeyDown={(e) => {
                     if (e.key === "Escape") setSearch("");
                   }}
-                  placeholder="Search part name… (ESC to clear)"
+                  placeholder="Search part name or part number... (ESC to clear)"
                   className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm font-medium transition-all"
                   autoFocus
                 />
@@ -706,7 +711,7 @@ export default function StockLookup() {
                               {p.part_name}
                             </p>
                             <p className="text-[10px] text-slate-400 font-mono mt-0.5">
-                              DB-{p.id}
+                              {p.part_number ? `PN: ${p.part_number}` : `DB-${p.id}`}
                             </p>
                           </td>
                           <td className="px-5 py-4 text-center">

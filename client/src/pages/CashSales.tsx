@@ -647,7 +647,7 @@ export default function CashSales() {
                           onBlur={() =>
                             setTimeout(() => setActiveSearchIndex(null), 200)
                           }
-                          placeholder="Search 17,000+ items..."
+                          placeholder="Search item name or part number..."
                           className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm uppercase font-semibold outline-none focus:ring-2 focus:ring-blue-500"
                         />
                         {activeSearchIndex === index &&
@@ -669,6 +669,18 @@ export default function CashSales() {
                                       className={`text-sm font-bold uppercase ${selectedIndex === i ? "text-white" : "text-slate-800"}`}
                                     >
                                       {item.part_name}
+                                    </div>
+                                    <div
+                                      className={`text-[10px] font-bold ${selectedIndex === i ? "text-blue-100" : "text-slate-400"}`}
+                                    >
+                                      {[
+                                        item.part_number
+                                          ? `PN: ${item.part_number}`
+                                          : null,
+                                        item.brand,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" / ") || `ID: ${item.id}`}
                                     </div>
                                     <div
                                       className={`text-[10px] font-bold ${selectedIndex === i ? "text-blue-100" : "text-slate-400"}`}

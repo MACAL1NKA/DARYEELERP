@@ -73,6 +73,11 @@ interface Location {
 interface StockLevel {
   part_id: number;
   part_name: string;
+  serial_no?: string;
+  part_number?: string;
+  item_group?: string;
+  brand?: string;
+  unit?: string;
   quantity: number;
   min_reorder_level: number;
   cost_price: string;
@@ -723,6 +728,7 @@ function TransferModal({
     {
       part_id: number;
       part_name: string;
+      part_number?: string;
       quantity: number;
       available: number;
     }[]
@@ -790,13 +796,25 @@ function TransferModal({
     if (selectedItemIds.has(Number(part.part_id))) return false;
     const query = partSearch.trim().toLowerCase();
     if (!query || query === "*") return true;
-    const compactName = part.part_name.toLowerCase().replace(/[-_\s]+/g, "");
-    const compactQuery = query.replace(/[*%]+/g, "").replace(/[-_\s]+/g, "");
+    const cleanedQuery = query.replace(/[*%]+/g, "");
+    const compactQuery = cleanedQuery.replace(/[^a-z0-9]+/g, "");
     if (!compactQuery) return true;
-    return (
-      part.part_name.toLowerCase().includes(query.replace(/\*/g, "")) ||
-      compactName.includes(compactQuery)
-    );
+    const searchableFields = [
+      part.part_name,
+      part.part_number,
+      part.serial_no,
+      part.brand,
+      part.item_group,
+      part.unit,
+      String(part.part_id),
+    ];
+    return searchableFields.some((field) => {
+      const value = String(field || "").toLowerCase();
+      return (
+        value.includes(cleanedQuery) ||
+        value.replace(/[^a-z0-9]+/g, "").includes(compactQuery)
+      );
+    });
   });
 
   const fetchTransferParts = useCallback(
@@ -856,6 +874,7 @@ function TransferModal({
       {
         part_id: selectedPart.part_id,
         part_name: selectedPart.part_name,
+        part_number: selectedPart.part_number,
         quantity: qty,
         available: Number(selectedPart.quantity),
       },
@@ -1021,7 +1040,7 @@ function TransferModal({
                   onKeyDown={(e) => {
                     if (e.key === "Escape") setShowPartDropdown(false);
                   }}
-                  placeholder="Search parts, or type * for all..."
+                  placeholder="Search part name or part number, or type * for all..."
                   className="input-field pl-9 pr-9"
                 />
                 {showPartDropdown && filteredTransferParts.length > 0 && (
@@ -1039,8 +1058,19 @@ function TransferModal({
                         }}
                         className="flex w-full items-center justify-between gap-3 border-b border-slate-50 px-4 py-3 text-left text-sm hover:bg-blue-50 last:border-0"
                       >
-                        <span className="font-bold text-slate-700">
-                          {p.part_name}
+                        <span className="min-w-0">
+                          <span className="block truncate font-bold text-slate-700">
+                            {p.part_name}
+                          </span>
+                          <span className="block truncate text-[10px] font-semibold text-slate-400">
+                            {[
+                              p.part_number ? `PN: ${p.part_number}` : null,
+                              p.brand,
+                              p.item_group,
+                            ]
+                              .filter(Boolean)
+                              .join(" / ") || `ID: ${p.part_id}`}
+                          </span>
                         </span>
                         <span className="font-mono text-xs font-extrabold text-blue-600">
                           {p.quantity} PCS
@@ -1124,6 +1154,9 @@ function TransferModal({
                         {item.part_name}
                       </p>
                       <p className="text-[10px] font-semibold text-slate-400">
+                        {item.part_number
+                          ? `PN: ${item.part_number} / `
+                          : ""}
                         Available {item.available} PCS
                       </p>
                     </div>
@@ -1454,7 +1487,7 @@ function PurchaseModal({
                 onFocus={() =>
                   searchResults.length > 0 && setShowDropdown(true)
                 }
-                placeholder="Search existing parts by name…"
+                placeholder="Search existing parts by name or part number..."
                 className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
               />
 
@@ -1464,12 +1497,23 @@ function PurchaseModal({
                     <button
                       key={p.id}
                       onMouseDown={() => addExistingPart(p)}
-                      className="w-full text-left px-4 py-2.5 text-sm hover:bg-blue-50 flex items-center justify-between border-b border-slate-50 last:border-0"
+                      className="w-full text-left px-4 py-2.5 text-sm hover:bg-blue-50 flex items-center justify-between gap-3 border-b border-slate-50 last:border-0"
                     >
-                      <span className="font-semibold text-slate-700">
-                        {p.part_name}
+                      <span className="min-w-0">
+                        <span className="block truncate font-semibold text-slate-700">
+                          {p.part_name}
+                        </span>
+                        <span className="block truncate text-[10px] font-semibold text-slate-400">
+                          {[
+                            p.part_number ? `PN: ${p.part_number}` : null,
+                            p.brand,
+                            p.item_group,
+                          ]
+                            .filter(Boolean)
+                            .join(" / ") || `ID: ${p.id}`}
+                        </span>
                       </span>
-                      <span className="text-xs text-slate-400">
+                      <span className="shrink-0 text-xs text-slate-400">
                         Stock: {p.quantity}
                       </span>
                     </button>
@@ -1984,7 +2028,7 @@ function InventoryTab({
             onKeyDown={handleSearchKeyDown}
             onKeyUp={handleKeyUp}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search parts… (ESC to clear, ↑↓ to navigate)"
+            placeholder="Search parts or part numbers... (ESC to clear, arrows to navigate)"
             className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm transition-all"
           />
         </div>
@@ -3408,6 +3452,14 @@ function MovementHistoryTab({
                                   {ln.part_name}
                                 </div>
                                 <div className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
+                                  {ln.part_number && (
+                                    <>
+                                      <span className="font-mono text-slate-400">
+                                        PN: {ln.part_number}
+                                      </span>
+                                      <span className="text-slate-300">·</span>
+                                    </>
+                                  )}
                                   <span className="font-mono text-slate-400">
                                     Part ID: {ln.part_id}
                                   </span>
@@ -3467,7 +3519,7 @@ function MovementHistoryTab({
                 setItemMovements([]);
                 setItemBalances([]);
               }}
-              placeholder="Search item (name) to see its full history…"
+              placeholder="Search item by name or part number to see its full history..."
               className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none shadow-sm"
             />
           </div>
@@ -3485,12 +3537,18 @@ function MovementHistoryTab({
                   }}
                   className="w-full text-left px-4 py-3 hover:bg-blue-50 flex items-center justify-between border-b border-slate-50 last:border-0 transition-colors"
                 >
-                  <div>
-                    <span className="text-sm font-bold text-slate-800">
+                  <div className="min-w-0">
+                    <span className="block truncate text-sm font-bold text-slate-800">
                       {p.part_name}
                     </span>
-                    <span className="text-xs text-slate-400 ml-2">
-                      ID: {p.id}
+                    <span className="block truncate text-xs text-slate-400">
+                      {[
+                        p.part_number ? `PN: ${p.part_number}` : null,
+                        p.brand,
+                        `ID: ${p.id}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" / ")}
                     </span>
                   </div>
                   <ChevronRight size={14} className="text-slate-300" />

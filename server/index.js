@@ -8701,6 +8701,11 @@ app.get("/api/stock-levels", requireAuth, async (req, res) => {
       `SELECT
          sl.part_id,
          i.part_name,
+         i.serial_no,
+         i.part_number,
+         i.item_group,
+         i.brand,
+         i.unit,
          sl.location_id,
          l.name AS location_name,
          sl.quantity,
@@ -9124,28 +9129,50 @@ function normalizeStockSearch(raw) {
 }
 
 function addStockSearchCondition(sqlParts, params, alias, rawSearch) {
-  const pattern = normalizeStockSearch(rawSearch);
-  if (!pattern) return;
+  const value = String(rawSearch || "").trim();
+  if (!value || value === "*" || value === "%") return;
 
-  params.push(pattern);
-  const patternParam = params.length;
+  const tokens = value
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter(Boolean)
+    .slice(0, 8);
 
-  const compactValue = String(rawSearch || "").replace(/[^a-zA-Z0-9]+/g, "");
-  params.push(`%${compactValue}%`);
-  const compactParam = params.length;
+  tokens.forEach((token) => {
+    const pattern = normalizeStockSearch(token);
+    if (!pattern) return;
 
-  sqlParts.push(`
-    (
-      ${alias}.part_name ILIKE $${patternParam}
-      OR COALESCE(${alias}.serial_no, '') ILIKE $${patternParam}
-      OR COALESCE(${alias}.part_number, '') ILIKE $${patternParam}
-      OR COALESCE(${alias}.brand, '') ILIKE $${patternParam}
-      OR COALESCE(${alias}.item_group, '') ILIKE $${patternParam}
-      OR regexp_replace(COALESCE(${alias}.part_name,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
-      OR regexp_replace(COALESCE(${alias}.serial_no,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
-      OR regexp_replace(COALESCE(${alias}.part_number,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
-    )
-  `);
+    params.push(pattern);
+    const patternParam = params.length;
+
+    const compactValue = token.replace(/[^a-zA-Z0-9]+/g, "");
+    const compactCondition = compactValue
+      ? (() => {
+          params.push(`%${compactValue}%`);
+          const compactParam = params.length;
+          return `
+            OR regexp_replace(COALESCE(${alias}.part_name,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
+            OR regexp_replace(COALESCE(${alias}.serial_no,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
+            OR regexp_replace(COALESCE(${alias}.part_number,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
+            OR regexp_replace(COALESCE(${alias}.brand,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
+            OR regexp_replace(COALESCE(${alias}.item_group,''), '[^[:alnum:]]+', '', 'g') ILIKE $${compactParam}
+          `;
+        })()
+      : "";
+
+    sqlParts.push(`
+      (
+        ${alias}.part_name ILIKE $${patternParam}
+        OR COALESCE(${alias}.serial_no, '') ILIKE $${patternParam}
+        OR COALESCE(${alias}.part_number, '') ILIKE $${patternParam}
+        OR COALESCE(${alias}.brand, '') ILIKE $${patternParam}
+        OR COALESCE(${alias}.item_group, '') ILIKE $${patternParam}
+        OR COALESCE(${alias}.unit, '') ILIKE $${patternParam}
+        OR ${alias}.id::text ILIKE $${patternParam}
+        ${compactCondition}
+      )
+    `);
+  });
 }
 
 let legacyInventoryStockBackfillReady = false;
@@ -9351,6 +9378,7 @@ app.get("/api/movement-transactions", requireAuth, async (req, res) => {
         sm.id,
         sm.part_id,
         inv.part_name,
+        inv.part_number,
         sm.location_id,
         l.name AS location_name,
         sm.change_qty,
@@ -9364,6 +9392,8 @@ app.get("/api/movement-transactions", requireAuth, async (req, res) => {
       WHERE
         ($1::text = '' OR
           inv.part_name ILIKE $2 OR
+          COALESCE(inv.part_number,'') ILIKE $2 OR
+          COALESCE(inv.serial_no,'') ILIKE $2 OR
           sm.reference ILIKE $2 OR
           sm.reason ILIKE $2 OR
           COALESCE(l.name,'') ILIKE $2 OR
@@ -9427,6 +9457,7 @@ app.get("/api/movement-transactions", requireAuth, async (req, res) => {
         id: ln.id,
         part_id: ln.part_id,
         part_name: ln.part_name,
+        part_number: ln.part_number,
         location_id: ln.location_id,
         location_name: ln.location_name,
         change_qty: Number(ln.change_qty),
