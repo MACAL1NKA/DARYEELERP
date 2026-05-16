@@ -2448,6 +2448,7 @@ function TransfersTab({
   const canSeeAllTransfers =
     isManagement ||
     user?.role === "admin" ||
+    user?.role === "manager" ||
     user?.department?.type === "management";
 
   // ── Segregate by role ──────────────────────────────────────────
@@ -2463,7 +2464,7 @@ function TransfersTab({
   const outgoingRequests = transfers.filter(
     (t) =>
       t.status === "requested" &&
-      !isManagement &&
+      !canSeeAllTransfers &&
       Number(t.to_department_id) === Number(myDeptId),
   );
 
@@ -2478,7 +2479,7 @@ function TransfersTab({
   const sentTransfers = transfers.filter(
     (t) =>
       t.status === "in_transit" &&
-      !isManagement &&
+      !canSeeAllTransfers &&
       Number(t.from_department_id) === Number(myDeptId),
   );
 
@@ -2681,8 +2682,10 @@ function TransfersTab({
               // Only the DESTINATION dept (or management) can confirm receipt
               const canConfirm =
                 canSeeAllTransfers ||
-                t.to_department_id === myDeptId ||
-                t.requested_by_department_id === myDeptId;
+                Number(t.to_department_id) === Number(myDeptId);
+              const canCancel =
+                canSeeAllTransfers ||
+                Number(t.to_department_id) === Number(myDeptId);
               return renderTransferCard(
                 t,
                 <>
@@ -2694,7 +2697,7 @@ function TransfersTab({
                       <CheckCircle2 size={13} /> Confirm Receipt
                     </button>
                   )}
-                  {canSeeAllTransfers && (
+                  {canCancel && (
                     <button
                       onClick={() => onCancelTransfer(t.id)}
                       className="px-3 py-1.5 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-bold hover:bg-red-100 flex items-center gap-1"
@@ -3950,6 +3953,11 @@ export default function Inventory() {
 
   // ── Badge counts ─────────────────────────────────────────────
   const myDeptId = user?.department_id ?? null;
+  const canSeeAllTransfers =
+    isManagement ||
+    user?.role === "admin" ||
+    user?.role === "manager" ||
+    user?.department?.type === "management";
 
   const pendingTransfers = transfers
     .filter(
@@ -3960,7 +3968,7 @@ export default function Inventory() {
     )
     .filter(
       (t) =>
-        isManagement ||
+        canSeeAllTransfers ||
         Number(t.from_department_id) === Number(myDeptId) ||
         Number(t.to_department_id) === Number(myDeptId) ||
         Number(t.requested_by_department_id) === Number(myDeptId),

@@ -7151,6 +7151,8 @@ app.post("/api/purchases", requireAuth, async (req, res) => {
 
 app.get("/api/transfers", requireAuth, async (req, res) => {
   try {
+    await ensureInventoryPricingSchema(pool);
+    await ensureDepartmentLocationTable(pool);
     const values = [];
     const conditions = [];
 
@@ -7166,8 +7168,8 @@ app.get("/api/transfers", requireAuth, async (req, res) => {
       values.push(req.user.department_id);
       conditions.push(`
     (
-      t.from_department_id = $${values.length}
-      OR t.to_department_id = $${values.length}
+      COALESCE(t.from_department_id, fdl.id, fdd.id) = $${values.length}
+      OR COALESCE(t.to_department_id, tdl.id, tdd.id) = $${values.length}
       OR t.requested_by_department_id = $${values.length}
     )
   `);
@@ -7195,11 +7197,11 @@ app.get("/api/transfers", requireAuth, async (req, res) => {
         t.unit_cost,
         t.transfer_amount,
 
-        t.from_department_id,
-        fd.name AS from_department_name,
+        COALESCE(t.from_department_id, fdl.id, fdd.id) AS from_department_id,
+        COALESCE(fd.name, fdl.name, fdd.name) AS from_department_name,
 
-        t.to_department_id,
-        td.name AS to_department_name,
+        COALESCE(t.to_department_id, tdl.id, tdd.id) AS to_department_id,
+        COALESCE(td.name, tdl.name, tdd.name) AS to_department_name,
 
         t.requested_by_department_id,
         rd.name AS requested_by_department_name,
@@ -7220,13 +7222,48 @@ app.get("/api/transfers", requireAuth, async (req, res) => {
       JOIN locations tl ON tl.id = t.to_location_id
       JOIN inventory inv ON inv.id = t.part_id
 
+      LEFT JOIN LATERAL (
+        SELECT d.id, d.name
+        FROM department_locations dl
+        JOIN departments d ON d.id = dl.department_id
+        WHERE dl.location_id = t.from_location_id
+          AND d.is_active = true
+        ORDER BY dl.is_primary DESC, d.id ASC
+        LIMIT 1
+      ) fdl ON true
+      LEFT JOIN LATERAL (
+        SELECT d.id, d.name
+        FROM departments d
+        WHERE d.location_id = t.from_location_id
+          AND d.is_active = true
+        ORDER BY d.id ASC
+        LIMIT 1
+      ) fdd ON true
+      LEFT JOIN LATERAL (
+        SELECT d.id, d.name
+        FROM department_locations dl
+        JOIN departments d ON d.id = dl.department_id
+        WHERE dl.location_id = t.to_location_id
+          AND d.is_active = true
+        ORDER BY dl.is_primary DESC, d.id ASC
+        LIMIT 1
+      ) tdl ON true
+      LEFT JOIN LATERAL (
+        SELECT d.id, d.name
+        FROM departments d
+        WHERE d.location_id = t.to_location_id
+          AND d.is_active = true
+        ORDER BY d.id ASC
+        LIMIT 1
+      ) tdd ON true
+
       LEFT JOIN departments fd ON fd.id = t.from_department_id
       LEFT JOIN departments td ON td.id = t.to_department_id
       LEFT JOIN departments rd ON rd.id = t.requested_by_department_id
 
-      LEFT JOIN users au ON au.id = t.approved_by
-      LEFT JOIN users ru ON ru.id = t.rejected_by
-      LEFT JOIN users cu ON cu.id = t.confirmed_by
+      LEFT JOIN users au ON au.username = t.approved_by OR au.id::text = t.approved_by
+      LEFT JOIN users ru ON ru.username = t.rejected_by OR ru.id::text = t.rejected_by
+      LEFT JOIN users cu ON cu.username = t.confirmed_by OR cu.id::text = t.confirmed_by
 
       ${where}
       ORDER BY t.created_at DESC
@@ -7309,10 +7346,10 @@ async function transferFullRow(db, transferId) {
        t.updated_at,
        t.unit_cost,
        t.transfer_amount,
-       t.from_department_id,
-       fd.name AS from_department_name,
-       t.to_department_id,
-       td.name AS to_department_name,
+       COALESCE(t.from_department_id, fdl.id, fdd.id) AS from_department_id,
+       COALESCE(fd.name, fdl.name, fdd.name) AS from_department_name,
+       COALESCE(t.to_department_id, tdl.id, tdd.id) AS to_department_id,
+       COALESCE(td.name, tdl.name, tdd.name) AS to_department_name,
        t.requested_by_department_id,
        rd.name AS requested_by_department_name,
        t.approved_quantity,
@@ -7325,6 +7362,40 @@ async function transferFullRow(db, transferId) {
      JOIN locations fl ON fl.id = t.from_location_id
      JOIN locations tl ON tl.id = t.to_location_id
      JOIN inventory inv ON inv.id = t.part_id
+     LEFT JOIN LATERAL (
+       SELECT d.id, d.name
+       FROM department_locations dl
+       JOIN departments d ON d.id = dl.department_id
+       WHERE dl.location_id = t.from_location_id
+         AND d.is_active = true
+       ORDER BY dl.is_primary DESC, d.id ASC
+       LIMIT 1
+     ) fdl ON true
+     LEFT JOIN LATERAL (
+       SELECT d.id, d.name
+       FROM departments d
+       WHERE d.location_id = t.from_location_id
+         AND d.is_active = true
+       ORDER BY d.id ASC
+       LIMIT 1
+     ) fdd ON true
+     LEFT JOIN LATERAL (
+       SELECT d.id, d.name
+       FROM department_locations dl
+       JOIN departments d ON d.id = dl.department_id
+       WHERE dl.location_id = t.to_location_id
+         AND d.is_active = true
+       ORDER BY dl.is_primary DESC, d.id ASC
+       LIMIT 1
+     ) tdl ON true
+     LEFT JOIN LATERAL (
+       SELECT d.id, d.name
+       FROM departments d
+       WHERE d.location_id = t.to_location_id
+         AND d.is_active = true
+       ORDER BY d.id ASC
+       LIMIT 1
+     ) tdd ON true
      LEFT JOIN departments fd ON fd.id = t.from_department_id
      LEFT JOIN departments td ON td.id = t.to_department_id
      LEFT JOIN departments rd ON rd.id = t.requested_by_department_id
@@ -7337,16 +7408,81 @@ async function transferFullRow(db, transferId) {
 async function resolveTransferDepartments(db, fromLocationId, toLocationId) {
   await ensureDepartmentLocationTable(db);
   const { rows } = await db.query(
-    `SELECT
-       MAX(CASE WHEN dl.location_id = $1 THEN dl.department_id END) AS from_department_id,
-       MAX(CASE WHEN dl.location_id = $2 THEN dl.department_id END) AS to_department_id
-     FROM department_locations dl
-     WHERE dl.location_id IN ($1, $2)`,
+    `WITH location_departments AS (
+       SELECT
+         dl.location_id,
+         dl.department_id,
+         dl.is_primary,
+         0 AS priority
+       FROM department_locations dl
+       JOIN departments d ON d.id = dl.department_id
+       WHERE dl.location_id IN ($1, $2)
+         AND d.is_active = true
+
+       UNION ALL
+
+       SELECT
+         d.location_id,
+         d.id AS department_id,
+         true AS is_primary,
+         1 AS priority
+       FROM departments d
+       WHERE d.location_id IN ($1, $2)
+         AND d.is_active = true
+     ),
+     ranked AS (
+       SELECT
+         location_id,
+         department_id,
+         ROW_NUMBER() OVER (
+           PARTITION BY location_id
+           ORDER BY priority ASC, is_primary DESC, department_id ASC
+         ) AS rn
+       FROM location_departments
+     )
+     SELECT
+       MAX(CASE WHEN location_id = $1 AND rn = 1 THEN department_id END) AS from_department_id,
+       MAX(CASE WHEN location_id = $2 AND rn = 1 THEN department_id END) AS to_department_id
+     FROM ranked`,
     [fromLocationId, toLocationId],
   );
   return {
     fromDepartmentId: rows[0]?.from_department_id || null,
     toDepartmentId: rows[0]?.to_department_id || null,
+  };
+}
+
+async function hydrateTransferDepartments(db, transfer) {
+  if (!transfer || (transfer.from_department_id && transfer.to_department_id)) {
+    return transfer;
+  }
+  const { fromDepartmentId, toDepartmentId } = await resolveTransferDepartments(
+    db,
+    Number(transfer.from_location_id),
+    Number(transfer.to_location_id),
+  );
+  const nextFromDepartmentId =
+    transfer.from_department_id || fromDepartmentId || null;
+  const nextToDepartmentId = transfer.to_department_id || toDepartmentId || null;
+
+  if (
+    nextFromDepartmentId !== transfer.from_department_id ||
+    nextToDepartmentId !== transfer.to_department_id
+  ) {
+    await db.query(
+      `UPDATE transfers
+       SET from_department_id = $1,
+           to_department_id = $2,
+           updated_at = NOW()
+       WHERE id = $3`,
+      [nextFromDepartmentId, nextToDepartmentId, transfer.id],
+    );
+  }
+
+  return {
+    ...transfer,
+    from_department_id: nextFromDepartmentId,
+    to_department_id: nextToDepartmentId,
   };
 }
 
@@ -7485,6 +7621,12 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
         Number(from_location_id),
         Number(to_location_id),
       );
+    if (!fromDepartmentId || !toDepartmentId) {
+      throw httpError(
+        409,
+        "Both source and destination locations must be linked to departments before transferring stock",
+      );
+    }
 
     if (!req.isManagement) {
       const myDeptId = Number(userDepartment.id);
@@ -7531,11 +7673,14 @@ app.post("/api/transfers", requireAuth, async (req, res) => {
       );
     }
     const transferAmount = money(qty * transferUnitCost);
+    const isSourceDepartmentAction =
+      fromDepartmentId &&
+      userDepartment?.id &&
+      Number(fromDepartmentId) === Number(userDepartment.id);
     const autoApprove =
       req.isManagement ||
-      (fromDepartmentId &&
-        toDepartmentId &&
-        Number(fromDepartmentId) === Number(toDepartmentId) &&
+      isSourceDepartmentAction ||
+      (Number(fromDepartmentId) === Number(toDepartmentId) &&
         Number(fromDepartmentId) === Number(userDepartment?.id));
 
     const { rows } = await client.query(
@@ -7618,7 +7763,7 @@ app.put("/api/transfers/:id/approve", requireAuth, async (req, res) => {
       [id],
     );
     if (!tRes.rows.length) throw httpError(404, "Transfer not found");
-    const t = tRes.rows[0];
+    const t = await hydrateTransferDepartments(client, tRes.rows[0]);
 
     if (!req.isManagement) {
       const myDeptId = Number(req.user?.department_id);
@@ -7721,7 +7866,7 @@ app.put("/api/transfers/:id/reject", requireAuth, async (req, res) => {
       [id],
     );
     if (!tRes.rows.length) throw httpError(404, "Transfer not found");
-    const t = tRes.rows[0];
+    const t = await hydrateTransferDepartments(client, tRes.rows[0]);
 
     if (!req.isManagement) {
       const myDeptId = Number(req.user?.department_id);
@@ -7792,7 +7937,7 @@ app.put("/api/transfers/:id/confirm", requireAuth, async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Transfer not found" });
     }
-    const t = tRes.rows[0];
+    const t = await hydrateTransferDepartments(client, tRes.rows[0]);
     if (!req.isManagement) {
       const myDeptId = Number(req.user?.department_id);
       if (!myDeptId || Number(t.to_department_id) !== myDeptId) {
@@ -7921,7 +8066,7 @@ app.put("/api/transfers/:id/cancel", requireAuth, async (req, res) => {
       [id],
     );
     if (!tRes.rows.length) throw httpError(404, "Transfer not found");
-    const t = tRes.rows[0];
+    const t = await hydrateTransferDepartments(client, tRes.rows[0]);
 
     if (!req.isManagement) {
       const myDeptId = Number(req.user?.department_id);
@@ -7931,7 +8076,9 @@ app.put("/api/transfers/:id/cancel", requireAuth, async (req, res) => {
           Number(t.to_department_id) === myDeptId ||
           Number(t.from_department_id) === myDeptId);
       const canCancelDispatched =
-        t.status === "in_transit" && Number(t.from_department_id) === myDeptId;
+        t.status === "in_transit" &&
+        (Number(t.from_department_id) === myDeptId ||
+          Number(t.to_department_id) === myDeptId);
       if (!canCancelRequested && !canCancelDispatched) {
         throw httpError(403, "Transfer belongs to another department");
       }
