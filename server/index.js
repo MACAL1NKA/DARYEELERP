@@ -2728,6 +2728,8 @@ app.post("/api/credit-sales", requireAuth, async (req, res) => {
     tax_rate,
     notes,
     serial_no,
+    department_id: requested_department_id,
+    allow_credit_limit_override,
     items = [],
   } = req.body;
   if (!customer_id || !due_date || !items || items.length === 0) {
@@ -2742,10 +2744,28 @@ app.post("/api/credit-sales", requireAuth, async (req, res) => {
     await ensureInventoryPricingSchema(pool);
     await client.query("BEGIN");
     requireSalesPostingRole(req);
-    let department = await requireUserDepartment(client, req, {
-      requireLocation: true,
-      allowedTypes: ["selling"],
-    });
+    let department =
+      req.isManagement && requested_department_id
+        ? await getDepartmentContext(client, requested_department_id)
+        : await requireUserDepartment(client, req, {
+            requireLocation: true,
+            allowedTypes: ["selling"],
+          });
+    if (!department || department.is_active === false) {
+      throw httpError(400, "Selected department is inactive or missing");
+    }
+    if (department.type !== "selling") {
+      throw httpError(
+        400,
+        "Credit sales must be assigned to a selling department",
+      );
+    }
+    if (!department.location_ids?.length) {
+      throw httpError(
+        409,
+        "Selected department must be linked to a stock location",
+      );
+    }
 
     const customerRes = await client.query(
       `SELECT id, name, credit_limit, current_balance, is_active, department_id
@@ -2767,6 +2787,12 @@ app.post("/api/credit-sales", requireAuth, async (req, res) => {
         client,
         customer.department_id,
       );
+      if (
+        requested_department_id &&
+        Number(customer.department_id) !== Number(department.id)
+      ) {
+        throw httpError(403, "Customer belongs to another department");
+      }
       if (!customerDepartment || customerDepartment.is_active === false) {
         throw httpError(403, "Customer department is inactive or missing");
       }
@@ -2824,7 +2850,13 @@ app.post("/api/credit-sales", requireAuth, async (req, res) => {
     const newBalance = money(
       Number(customer.current_balance || 0) + totals.total,
     );
-    if (newBalance > Number(customer.credit_limit || 0)) {
+    const canOverrideCreditLimit =
+      Boolean(allow_credit_limit_override) &&
+      (req.isManagement || req.user?.role === "manager");
+    if (
+      newBalance > Number(customer.credit_limit || 0) &&
+      !canOverrideCreditLimit
+    ) {
       throw httpError(
         409,
         `Credit limit exceeded. Limit: ${customer.credit_limit}, new balance: ${newBalance}`,
@@ -6460,6 +6492,7 @@ app.get("/api/locations", requireAuth, async (req, res) => {
     await ensureDepartmentLocationTable(pool);
     const includeStats = req.query.include_stats === "true";
     const includeInactive = req.query.include_inactive === "true";
+    const forTransfer = req.query.for_transfer === "true";
     if ((includeStats || includeInactive) && !canManageSystem(req.user)) {
       return res.status(403).json({ error: "Admin access required" });
     }
@@ -6467,6 +6500,42 @@ app.get("/api/locations", requireAuth, async (req, res) => {
     const values = [];
     const where = [];
     if (!includeInactive) where.push("l.is_active = true");
+    if (forTransfer) {
+      const scopedIds = locationIds || [];
+      const ownLocationSql = req.isManagement
+        ? "true"
+        : `l.id = ANY($1::int[])`;
+      const transferValues = req.isManagement ? [] : [scopedIds];
+      const transferWhere = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const { rows } = await pool.query(
+        `SELECT
+           l.id,
+           l.name,
+           l.type,
+           l.address,
+           l.is_active,
+           dep.department_id,
+           dep.department_name,
+           dep.department_type,
+           ${ownLocationSql} AS is_user_department_location
+         FROM locations l
+         LEFT JOIN LATERAL (
+           SELECT d.id AS department_id,
+                  d.name AS department_name,
+                  d.type AS department_type
+           FROM department_locations dl
+           JOIN departments d ON d.id = dl.department_id
+           WHERE dl.location_id = l.id
+             AND d.is_active = true
+           ORDER BY dl.is_primary DESC, d.name ASC, d.id ASC
+           LIMIT 1
+         ) dep ON true
+         ${transferWhere}
+         ORDER BY dep.department_name ASC NULLS LAST, l.name ASC`,
+        transferValues,
+      );
+      return res.json(rows);
+    }
     if (locationIds?.length) {
       values.push(locationIds);
       where.push(
@@ -8343,7 +8412,15 @@ app.get("/api/stock-levels", requireAuth, async (req, res) => {
     const scopedIds = req.isManagement
       ? null
       : await scopedLocationIds(pool, req);
-    const effectiveLocationId = req.isManagement ? location_id : null;
+    let effectiveLocationId = location_id ? Number(location_id) : null;
+    if (!req.isManagement && effectiveLocationId) {
+      if (!scopedIds?.includes(effectiveLocationId)) {
+        throw httpError(403, "Source location belongs to another department");
+      }
+    }
+    if (!req.isManagement && !effectiveLocationId) {
+      effectiveLocationId = null;
+    }
 
     if (effectiveLocationId) {
       params.push(effectiveLocationId);

@@ -236,6 +236,7 @@ function NewInvoiceTab({
   departmentId: string;
 }) {
   const authFetch = useAuthFetch();
+  const { isManagement, user } = useAuth();
   const toast = useToast();
   const today = new Date();
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -483,10 +484,14 @@ function NewInvoiceTab({
   const taxAmount = (subtotal - discount) * (taxRate / 100);
   const totalAmount = subtotal - discount + taxAmount;
   const filledRows = rows.filter((r) => r.part_id);
+  const typedUnselectedRows = rows.filter(
+    (r) => r.part_name.trim() && !r.part_id,
+  );
   const exceedsCreditLimit =
     selectedCustomer &&
     Number(selectedCustomer.current_balance) + totalAmount >
       Number(selectedCustomer.credit_limit);
+  const canOverrideCreditLimit = isManagement || user?.role === "manager";
 
   const handleSave = async () => {
     if (!selectedCustomer) {
@@ -497,8 +502,22 @@ function NewInvoiceTab({
       toast.warning("Please set a due date.");
       return;
     }
+    if (typedUnselectedRows.length > 0) {
+      toast.warning(
+        "Select each item from the inventory search results before posting.",
+      );
+      return;
+    }
     if (filledRows.length === 0) {
       toast.warning("Add at least one item.");
+      return;
+    }
+    if (filledRows.some((row) => Number(row.quantity) <= 0)) {
+      toast.warning("Item quantities must be greater than zero.");
+      return;
+    }
+    if (filledRows.some((row) => Number(row.unit_price) <= 0)) {
+      toast.warning("Item prices must be greater than zero.");
       return;
     }
     if (serialEditable && !serialNumber.trim()) {
@@ -506,6 +525,10 @@ function NewInvoiceTab({
       return;
     }
     if (exceedsCreditLimit) {
+      if (!canOverrideCreditLimit) {
+        toast.error("This invoice exceeds the customer's credit limit.");
+        return;
+      }
       if (
         !window.confirm(
           `WARNING: This sale will exceed ${selectedCustomer.name}'s credit limit.\n\nContinue anyway?`,
@@ -525,6 +548,10 @@ function NewInvoiceTab({
         tax_amount: taxAmount,
         total_amount: totalAmount,
         tax_rate: taxRate,
+        department_id:
+          departmentId || selectedCustomer.department_id || undefined,
+        allow_credit_limit_override:
+          Boolean(exceedsCreditLimit) && canOverrideCreditLimit,
         notes,
         items: filledRows.map((r) => ({
           part_id: r.part_id,
@@ -572,7 +599,7 @@ function NewInvoiceTab({
         generateSerial();
         onSaved();
       } else {
-        const err = await res.json().catch(() => ({}));
+        const err = await readApiJson(res);
         toast.error(err.error || "Failed to record credit sale.");
       }
     } catch (e) {
@@ -1035,6 +1062,14 @@ function NewInvoiceTab({
           <Plus size={16} /> ADD LINE ITEM
         </button>
       </div>
+      {typedUnselectedRows.length > 0 && (
+        <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+          <AlertCircle size={15} className="mt-0.5 shrink-0" />
+          <span>
+            Select each typed item from the inventory search results before posting.
+          </span>
+        </div>
+      )}
 
       {/* ── Bottom: Notes + Totals ── */}
       <div className="flex gap-5 items-start">
@@ -1184,20 +1219,10 @@ function NewInvoiceTab({
 
           <button
             onClick={handleSave}
-            disabled={
-              saving ||
-              filledRows.length === 0 ||
-              !selectedCustomer ||
-              !dueDate ||
-              (serialEditable && !serialNumber.trim())
-            }
+            disabled={saving}
             className={`w-full py-4 rounded-xl font-bold text-sm shadow-lg transition-all flex items-center justify-center gap-2
               ${
-                saving ||
-                filledRows.length === 0 ||
-                !selectedCustomer ||
-                !dueDate ||
-                (serialEditable && !serialNumber.trim())
+                saving
                   ? "bg-slate-200 text-slate-400 cursor-not-allowed"
                   : "bg-blue-600 text-white hover:bg-blue-700"
               }`}

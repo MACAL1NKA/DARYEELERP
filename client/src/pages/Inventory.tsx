@@ -66,6 +66,8 @@ interface Location {
   type: "store" | "shop" | "warehouse";
   department_id?: number | null;
   department_name?: string | null;
+  department_type?: string | null;
+  is_user_department_location?: boolean;
 }
 
 interface StockLevel {
@@ -729,6 +731,14 @@ function TransferModal({
   // Abort controller for location stock fetch
   const abortRef = useRef<AbortController | null>(null);
   const partSearchRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sourceLocations = locations.filter(
+    (location) => location.is_user_department_location !== false,
+  );
+  const destinationLocations = locations.filter(
+    (location) => location.id !== Number(fromId),
+  );
+  const formatLocationOption = (location: Location) =>
+    `${location.department_name ? `${location.department_name} - ` : ""}${location.name} (${location.type})`;
 
   useEffect(() => {
     if (!fromId) {
@@ -929,13 +939,17 @@ function TransferModal({
               <label className="label-sm">From Location</label>
               <select
                 value={fromId}
-                onChange={(e) => setFromId(e.target.value)}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setFromId(value);
+                  if (toId === value) setToId("");
+                }}
                 className="select-field"
               >
                 <option value="">Select source…</option>
-                {locations.map((l) => (
+                {sourceLocations.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.name}
+                    {formatLocationOption(l)}
                   </option>
                 ))}
               </select>
@@ -948,13 +962,11 @@ function TransferModal({
                 className="select-field"
               >
                 <option value="">Select destination…</option>
-                {locations
-                  .filter((l) => l.id !== Number(fromId))
-                  .map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.name}
-                    </option>
-                  ))}
+                {destinationLocations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {formatLocationOption(l)}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -3658,6 +3670,7 @@ export default function Inventory() {
   // ── Data ─────────────────────────────────────────────────────
   const [parts, setParts] = useState<Part[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
+  const [transferLocations, setTransferLocations] = useState<Location[]>([]);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [, setMovements] = useState<Movement[]>([]);
@@ -3708,6 +3721,17 @@ export default function Inventory() {
     try {
       const r = await authFetch(`${API_BASE_URL}/api/locations`);
       if (r.ok) setLocations(await r.json());
+    } catch {
+      /* silent */
+    }
+  }, [authFetch]);
+
+  const fetchTransferLocations = useCallback(async () => {
+    try {
+      const r = await authFetch(
+        `${API_BASE_URL}/api/locations?for_transfer=true`,
+      );
+      if (r.ok) setTransferLocations(await r.json());
     } catch {
       /* silent */
     }
@@ -3804,9 +3828,10 @@ export default function Inventory() {
   // ── Separate initial load effects — no loop ──────────────────
   useEffect(() => {
     fetchLocations();
+    fetchTransferLocations();
     fetchSuppliers();
     fetchMasterData();
-  }, [fetchLocations, fetchSuppliers, fetchMasterData]);
+  }, [fetchLocations, fetchTransferLocations, fetchSuppliers, fetchMasterData]);
 
   // Inventory fetches when location changes (dedicated effect)
   useEffect(() => {
@@ -4061,6 +4086,7 @@ export default function Inventory() {
   const handleRefresh = () => {
     fetchInventory(searchTerm);
     fetchLocations();
+    fetchTransferLocations();
     if (activeTab === "transfers") fetchTransfers();
     if (activeTab === "purchases") fetchPurchases();
     if (activeTab === "history") fetchMovements();
@@ -4239,7 +4265,10 @@ export default function Inventory() {
           <TransfersTab
             transfers={transfers}
             loading={loadingTransfers}
-            onNewTransfer={() => setShowTransferModal(true)}
+            onNewTransfer={() => {
+              fetchTransferLocations();
+              setShowTransferModal(true);
+            }}
             onConfirmReceipt={(t) => setConfirmTransfer(t)}
             onCancelTransfer={handleCancelTransfer}
             onApproveTransfer={handleApproveTransfer}
@@ -4278,7 +4307,7 @@ export default function Inventory() {
 
       {showTransferModal && (
         <TransferModal
-          locations={locations}
+          locations={transferLocations.length ? transferLocations : locations}
           authFetch={authFetch}
           onClose={() => setShowTransferModal(false)}
           onSubmit={handleCreateTransfer}
