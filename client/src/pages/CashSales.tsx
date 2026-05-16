@@ -54,8 +54,13 @@ interface CashSaleRecord {
   id: number;
   serial_no: string;
   customer_name: string;
+  subtotal?: number;
+  total_amount?: number;
   final_total: number;
   net_total?: number;
+  discount_amount?: number;
+  delivery_fee?: number;
+  tax_amount?: number;
   returned_amount?: number;
   sale_date: string;
   status: "paid" | "draft" | "unpaid" | "returned" | "partially_returned";
@@ -108,6 +113,80 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+function CashSaleDetails({ sale }: { sale: CashSaleRecord }) {
+  const items = sale.items || [];
+  return (
+    <div className="space-y-3 px-5 py-4">
+      <div className="grid gap-3 md:grid-cols-4">
+        <div>
+          <p className="text-[10px] font-bold uppercase text-slate-400">
+            Document Ref
+          </p>
+          <p className="font-mono text-xs font-extrabold text-slate-800">
+            {sale.serial_no}
+          </p>
+        </div>
+        <div>
+          <p className="text-[10px] font-bold uppercase text-slate-400">
+            Payment Ref
+          </p>
+          <p className="font-mono text-xs font-extrabold text-slate-800">
+            {sale.payment_reference || "Not recorded"}
+          </p>
+        </div>
+        <div>
+          <p className="text-[10px] font-bold uppercase text-slate-400">
+            Payment Method
+          </p>
+          <p className="text-xs font-extrabold text-slate-800">
+            {sale.payment_method_name || sale.payment_method || "Pending"}
+          </p>
+        </div>
+        <div>
+          <p className="text-[10px] font-bold uppercase text-slate-400">
+            Net Total
+          </p>
+          <p className="font-mono text-xs font-extrabold text-blue-600">
+            ${fmt(sale.net_total ?? sale.final_total)}
+          </p>
+        </div>
+      </div>
+      {items.length > 0 ? (
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-400">
+              <th className="pb-2 text-left font-extrabold">Item</th>
+              <th className="pb-2 text-right font-extrabold">Qty</th>
+              <th className="pb-2 text-right font-extrabold">Unit</th>
+              <th className="pb-2 text-right font-extrabold">Total</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {items.map((item, index) => (
+              <tr key={`${item.id || item.part_id || item.part_name}-${index}`}>
+                <td className="py-2 font-bold uppercase text-slate-700">
+                  {item.part_name}
+                </td>
+                <td className="py-2 text-right font-mono">{item.quantity}</td>
+                <td className="py-2 text-right font-mono">
+                  ${fmt(item.unit_price)}
+                </td>
+                <td className="py-2 text-right font-mono font-bold">
+                  ${fmt(item.subtotal)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="text-xs font-semibold text-slate-400">
+          No line items recorded for this document.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function CashSales() {
   const authFetch = useAuthFetch();
   const toast = useToast();
@@ -142,6 +221,8 @@ export default function CashSales() {
     "new",
   );
   const [refreshKey, setRefreshKey] = useState(0);
+  const [savingMode, setSavingMode] = useState<"sale" | "draft" | null>(null);
+  const savingRef = useRef(false);
 
   // Initial load
   useEffect(() => {
@@ -214,11 +295,14 @@ export default function CashSales() {
   };
 
   const saveCashSale = async (draft: boolean) => {
+    if (savingRef.current) return;
     if (rows.every((r) => !r.part_id) || hasLoss) return;
     if (serialEditable && !serialNumber.trim()) {
       toast.warning("Enter the book invoice number before saving.");
       return;
     }
+    savingRef.current = true;
+    setSavingMode(draft ? "draft" : "sale");
 
     const salePayload = {
       serial_no: serialNumber,
@@ -257,6 +341,9 @@ export default function CashSales() {
     } catch (err) {
       console.error("Recording Error:", err);
       toast.error("Connection failed. Check that the server is running.");
+    } finally {
+      savingRef.current = false;
+      setSavingMode(null);
     }
   };
 
@@ -265,6 +352,7 @@ export default function CashSales() {
   const blockedBySerial = serialEditable && !serialNumber.trim();
   const blockedByDept =
     departmentFilter.enabled && departmentFilter.value === "all";
+  const isSaving = Boolean(savingMode);
 
   // =====================
   // Search & Row Management
@@ -718,25 +806,43 @@ export default function CashSales() {
                 onClick={handleCompleteSale}
                 disabled={
                   hasLoss ||
+                  isSaving ||
                   rows.every((r) => !r.part_id) ||
                   blockedBySerial ||
                   blockedByDept
                 }
-                className={`w-full py-4 rounded-xl font-bold shadow-lg transition-all flex items-center justify-center gap-2 ${hasLoss || rows.every((r) => !r.part_id) || blockedBySerial || blockedByDept ? "bg-slate-300 text-slate-500 cursor-not-allowed" : "bg-blue-600 text-white hover:bg-blue-700"}`}
+                className={`w-full py-4 rounded-xl font-bold shadow-lg transition-all flex items-center justify-center gap-2 ${hasLoss || isSaving || rows.every((r) => !r.part_id) || blockedBySerial || blockedByDept ? "bg-slate-300 text-slate-500 cursor-not-allowed" : "bg-blue-600 text-white hover:bg-blue-700"}`}
               >
-                <ShoppingCart size={20} /> SEND TO CASHIER
+                {savingMode === "sale" ? (
+                  <>
+                    <RefreshCw size={18} className="animate-spin" /> SENDING
+                  </>
+                ) : (
+                  <>
+                    <ShoppingCart size={20} /> SEND TO CASHIER
+                  </>
+                )}
               </button>
               <button
                 onClick={handleDraftSale}
                 disabled={
                   hasLoss ||
+                  isSaving ||
                   rows.every((r) => !r.part_id) ||
                   blockedBySerial ||
                   blockedByDept
                 }
-                className={`w-full py-3 rounded-xl font-bold shadow-sm transition-all flex items-center justify-center gap-2 ${hasLoss || rows.every((r) => !r.part_id) || blockedBySerial || blockedByDept ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-white text-blue-600 border border-blue-200 hover:bg-blue-50"}`}
+                className={`w-full py-3 rounded-xl font-bold shadow-sm transition-all flex items-center justify-center gap-2 ${hasLoss || isSaving || rows.every((r) => !r.part_id) || blockedBySerial || blockedByDept ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-white text-blue-600 border border-blue-200 hover:bg-blue-50"}`}
               >
-                <Save size={18} /> DRAFT
+                {savingMode === "draft" ? (
+                  <>
+                    <RefreshCw size={16} className="animate-spin" /> SAVING
+                  </>
+                ) : (
+                  <>
+                    <Save size={18} /> DRAFT
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -781,6 +887,8 @@ function DraftCashSalesPanel({
   const [sales, setSales] = useState<CashSaleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [postingId, setPostingId] = useState<number | null>(null);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const postingRef = useRef(false);
   const canApproveCash = ["admin", "manager", "cashier", "store"].includes(
     user?.role || "",
   );
@@ -804,14 +912,20 @@ function DraftCashSalesPanel({
     sale: CashSaleRecord,
     action: "pay" | "unpaid" | "return",
   ) => {
+    if (postingRef.current) return;
     const label =
       action === "pay"
         ? "mark this draft as paid"
         : action === "unpaid"
           ? "mark this draft as unpaid"
           : "return this draft";
-    if (!window.confirm(`Are you sure you want to ${label}?`)) return;
+    postingRef.current = true;
     setPostingId(sale.id);
+    if (!window.confirm(`Are you sure you want to ${label}?`)) {
+      postingRef.current = false;
+      setPostingId(null);
+      return;
+    }
     try {
       const path =
         action === "return"
@@ -839,6 +953,7 @@ function DraftCashSalesPanel({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Action failed");
     } finally {
+      postingRef.current = false;
       setPostingId(null);
     }
   };
@@ -931,7 +1046,15 @@ function DraftCashSalesPanel({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {sales.map((sale) => (
-                <tr key={sale.id} className="hover:bg-blue-50/30">
+                <React.Fragment key={sale.id}>
+                  <tr
+                    onClick={() =>
+                      setExpandedId((current) =>
+                        current === sale.id ? null : sale.id,
+                      )
+                    }
+                    className="cursor-pointer hover:bg-blue-50/30"
+                  >
                   <td className="px-5 py-3">
                     <p className="font-mono text-xs font-extrabold text-blue-600">
                       {sale.serial_no}
@@ -958,7 +1081,7 @@ function DraftCashSalesPanel({
                   <td className="px-5 py-3 text-center">
                     <StatusBadge status={sale.status} />
                   </td>
-                  <td className="px-5 py-3">
+                  <td className="px-5 py-3" onClick={(event) => event.stopPropagation()}>
                     <div className="flex justify-end gap-2">
                       {canApproveCash &&
                         ["draft", "unpaid"].includes(sale.status) && (
@@ -990,7 +1113,18 @@ function DraftCashSalesPanel({
                       )}
                     </div>
                   </td>
-                </tr>
+                  </tr>
+                  {expandedId === sale.id && (
+                    <tr>
+                      <td
+                        colSpan={showDepartment ? 6 : 5}
+                        className="bg-slate-50"
+                      >
+                        <CashSaleDetails sale={sale} />
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
               ))}
             </tbody>
           </table>
@@ -1020,6 +1154,7 @@ function CashReturnsPanel({
   const [notes, setNotes] = useState("");
   const [returnDate, setReturnDate] = useState(toYMD(new Date()));
   const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
 
   const load = () => {
     const params = new URLSearchParams({ status: "all" });
@@ -1067,6 +1202,12 @@ function CashReturnsPanel({
   );
 
   const chooseSale = (sale: CashSaleRecord) => {
+    if (selected?.id === sale.id) {
+      setSelected(null);
+      setReturnQtys({});
+      setNotes("");
+      return;
+    }
     setSelected(sale);
     setReturnQtys({});
     setNotes("");
@@ -1097,10 +1238,12 @@ function CashReturnsPanel({
   };
 
   const postReturn = async () => {
+    if (postingRef.current) return;
     if (!selected || returnLines.length === 0) {
       toast.warning("Select at least one item quantity to return.");
       return;
     }
+    postingRef.current = true;
     setPosting(true);
     try {
       const res = await authFetch(
@@ -1134,6 +1277,7 @@ function CashReturnsPanel({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Cash return failed");
     } finally {
+      postingRef.current = false;
       setPosting(false);
     }
   };

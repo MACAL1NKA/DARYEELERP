@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -353,6 +353,10 @@ export default function Ledgers() {
   >("active");
   const [vendorSearch, setVendorSearch] = useState("");
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
+  const [expandedCashKey, setExpandedCashKey] = useState<string | null>(null);
+  const [expandedLedgerInvoiceId, setExpandedLedgerInvoiceId] = useState<
+    number | null
+  >(null);
   const [cashFrom, setCashFrom] = useState("");
   const [cashTo, setCashTo] = useState("");
   const [periodMode, setPeriodMode] = useState<"all" | "month" | "year">("all");
@@ -1151,11 +1155,17 @@ export default function Ledgers() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {day.transactions.map((transaction) => (
-                        <tr
-                          key={`${transaction.date}-${transaction.reference}-${transaction.section}-${transaction.cash_account}`}
-                          className="hover:bg-blue-50/30"
-                        >
+                      {day.transactions.map((transaction) => {
+                        const transactionKey = `${transaction.date}-${transaction.reference}-${transaction.section}-${transaction.cash_account}`;
+                        const expanded = expandedCashKey === transactionKey;
+                        return (
+                          <Fragment key={transactionKey}>
+                            <tr
+                              onClick={() =>
+                                setExpandedCashKey(expanded ? null : transactionKey)
+                              }
+                              className="cursor-pointer hover:bg-blue-50/30"
+                            >
                           <td className="px-5 py-3">
                             <p className="font-mono text-xs font-extrabold text-slate-900">
                               {transaction.reference}
@@ -1198,8 +1208,58 @@ export default function Ledgers() {
                               ? `$${fmt(transaction.amount)}`
                               : "-"}
                           </td>
-                        </tr>
-                      ))}
+                            </tr>
+                            {expanded && (
+                              <tr>
+                                <td
+                                  colSpan={isManagement ? 7 : 6}
+                                  className="bg-slate-50 px-5 py-4"
+                                >
+                                  <div className="grid gap-3 text-xs md:grid-cols-4">
+                                    <div>
+                                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                                        Reference
+                                      </p>
+                                      <p className="font-mono font-extrabold text-slate-800">
+                                        {transaction.reference}
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                                        Module
+                                      </p>
+                                      <p className="font-extrabold text-slate-800">
+                                        {transaction.module || "-"}
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                                        Type
+                                      </p>
+                                      <p className="font-extrabold text-slate-800">
+                                        {transaction.entry_type || "-"}
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                                        Journal IDs
+                                      </p>
+                                      <p className="font-mono font-extrabold text-slate-800">
+                                        {transaction.journal_ids?.length
+                                          ? transaction.journal_ids.join(", ")
+                                          : "-"}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <p className="mt-3 text-xs font-semibold text-slate-600">
+                                    {transaction.description}
+                                  </p>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1638,8 +1698,19 @@ export default function Ledgers() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {ledgerInvoices.map((invoice) => (
-                            <tr key={invoice.id} className="hover:bg-blue-50/30">
+                          {ledgerInvoices.map((invoice) => {
+                            const expanded =
+                              expandedLedgerInvoiceId === invoice.id;
+                            return (
+                              <Fragment key={invoice.id}>
+                                <tr
+                                  onClick={() =>
+                                    setExpandedLedgerInvoiceId(
+                                      expanded ? null : invoice.id,
+                                    )
+                                  }
+                                  className="cursor-pointer hover:bg-blue-50/30"
+                                >
                               <td className="px-5 py-3">
                                 <p className="font-mono text-sm font-extrabold text-slate-900">
                                   {invoice.serial_no}
@@ -1681,8 +1752,53 @@ export default function Ledgers() {
                               <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-blue-600">
                                 ${fmt(invoice.balance_due)}
                               </td>
-                            </tr>
-                          ))}
+                                </tr>
+                                {expanded && (
+                                  <tr>
+                                    <td
+                                      colSpan={isManagement ? 7 : 6}
+                                      className="bg-slate-50 px-5 py-4"
+                                    >
+                                      <div className="grid gap-3 text-xs md:grid-cols-4">
+                                        <div>
+                                          <p className="text-[10px] font-bold uppercase text-slate-400">
+                                            Invoice Ref
+                                          </p>
+                                          <p className="font-mono font-extrabold text-slate-800">
+                                            {invoice.serial_no}
+                                          </p>
+                                        </div>
+                                        <div>
+                                          <p className="text-[10px] font-bold uppercase text-slate-400">
+                                            Customer
+                                          </p>
+                                          <p className="font-extrabold text-slate-800">
+                                            {invoice.customer_name}
+                                          </p>
+                                        </div>
+                                        <div>
+                                          <p className="text-[10px] font-bold uppercase text-slate-400">
+                                            Net Invoiced
+                                          </p>
+                                          <p className="font-mono font-extrabold text-slate-800">
+                                            ${fmt(invoiceNetAmount(invoice))}
+                                          </p>
+                                        </div>
+                                        <div>
+                                          <p className="text-[10px] font-bold uppercase text-slate-400">
+                                            Returned
+                                          </p>
+                                          <p className="font-mono font-extrabold text-amber-600">
+                                            ${fmt(invoice.returned_amount || 0)}
+                                          </p>
+                                        </div>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )}
+                              </Fragment>
+                            );
+                          })}
                           {ledgerInvoices.length === 0 && (
                             <tr>
                               <td colSpan={isManagement ? 7 : 6} className="px-5 py-12 text-center text-sm font-bold text-slate-400">

@@ -260,6 +260,7 @@ function NewInvoiceTab({
   const [activeSearchIdx, setActiveSearchIdx] = useState<number | null>(null);
   const [searchHilight, setSearchHilight] = useState(-1);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [showNewCustomer, setShowNewCustomer] = useState(false);
   const [newCust, setNewCust] = useState({
     name: "",
@@ -269,6 +270,7 @@ function NewInvoiceTab({
     credit_limit: "1000",
   });
   const [savingCust, setSavingCust] = useState(false);
+  const savingCustRef = useRef(false);
   const qtyRefs = useRef<(HTMLInputElement | null)[]>([]);
   const priceRefs = useRef<(HTMLInputElement | null)[]>([]);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -293,10 +295,12 @@ function NewInvoiceTab({
   }, [departmentId]);
 
   const handleSaveNewCustomer = async () => {
+    if (savingCustRef.current) return;
     if (!newCust.name.trim()) {
       toast.warning("Customer name is required.");
       return;
     }
+    savingCustRef.current = true;
     setSavingCust(true);
     try {
       const res = await authFetch(`${API_BASE_URL}/api/customers`, {
@@ -327,6 +331,7 @@ function NewInvoiceTab({
     } catch {
       toast.error("Connection failed. Check that the server is running.");
     } finally {
+      savingCustRef.current = false;
       setSavingCust(false);
     }
   };
@@ -496,6 +501,7 @@ function NewInvoiceTab({
   const canOverrideCreditLimit = isManagement || user?.role === "manager";
 
   const handleSave = async () => {
+    if (savingRef.current) return;
     if (!selectedCustomer) {
       toast.warning("Please select a customer.");
       return;
@@ -531,14 +537,21 @@ function NewInvoiceTab({
         toast.error("This invoice exceeds the customer's credit limit.");
         return;
       }
+      savingRef.current = true;
+      setSaving(true);
       if (
         !window.confirm(
           `WARNING: This sale will exceed ${selectedCustomer.name}'s credit limit.\n\nContinue anyway?`,
         )
-      )
+      ) {
+        savingRef.current = false;
+        setSaving(false);
         return;
+      }
+    } else {
+      savingRef.current = true;
+      setSaving(true);
     }
-    setSaving(true);
     try {
       const payload = {
         serial_no: serialNumber,
@@ -607,6 +620,7 @@ function NewInvoiceTab({
     } catch (e) {
       toast.error("Connection failed. Check that the server is running.");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -1273,6 +1287,7 @@ function CreditReturnsTab({
   const [returnDate, setReturnDate] = useState(toYMD(new Date()));
   const [notes, setNotes] = useState("");
   const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
 
   const load = () => {
     setLoading(true);
@@ -1315,6 +1330,12 @@ function CreditReturnsTab({
     });
 
   const chooseInvoice = (invoice: CreditInvoice) => {
+    if (selected?.id === invoice.id) {
+      setSelected(null);
+      setReturnQtys({});
+      setNotes("");
+      return;
+    }
     setSelected(invoice);
     setReturnQtys({});
     setNotes("");
@@ -1366,11 +1387,13 @@ function CreditReturnsTab({
   );
 
   const postReturn = async () => {
+    if (postingRef.current) return;
     if (!selected) return;
     if (returnLines.length === 0) {
       toast.warning("Select at least one item quantity to return.");
       return;
     }
+    postingRef.current = true;
     setPosting(true);
     try {
       const res = await authFetch(
@@ -1406,6 +1429,7 @@ function CreditReturnsTab({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Credit return failed.");
     } finally {
+      postingRef.current = false;
       setPosting(false);
     }
   };
@@ -1753,6 +1777,9 @@ function ReceivablesTab({
   const [payNote, setPayNote] = useState("");
   const [payDate, setPayDate] = useState(toYMD(today));
   const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
+  const [writingOffId, setWritingOffId] = useState<number | null>(null);
+  const writeOffRef = useRef<number | null>(null);
 
   // ── load ───────────────────────────────────────────────────────
   const load = () => {
@@ -1895,6 +1922,7 @@ function ReceivablesTab({
   };
 
   const handlePayment = async () => {
+    if (postingRef.current) return;
     if (
       !paymentModal ||
       !payAmt ||
@@ -1904,6 +1932,7 @@ function ReceivablesTab({
       toast.warning("Enter a valid amount.");
       return;
     }
+    postingRef.current = true;
     setPosting(true);
     try {
       const res = await authFetch(
@@ -1942,19 +1971,26 @@ function ReceivablesTab({
     } catch {
       toast.error("Connection failed. Check that the server is running.");
     } finally {
+      postingRef.current = false;
       setPosting(false);
     }
   };
 
   const handleWriteOff = async (inv: CreditInvoice) => {
+    if (writeOffRef.current) return;
+    writeOffRef.current = inv.id;
+    setWritingOffId(inv.id);
     if (
       !window.confirm(
         `Write off $${fmt(Number(inv.balance_due))} for ${inv.customer_name}?\n\n` +
           `  DR  Bad Debt Expense       $${fmt(Number(inv.balance_due))}\n` +
           `  CR  Accounts Receivable    $${fmt(Number(inv.balance_due))}`,
       )
-    )
+    ) {
+      writeOffRef.current = null;
+      setWritingOffId(null);
       return;
+    }
     try {
       const res = await authFetch(`${API_BASE_URL}/api/credit-sales/${inv.id}/writeoff`, {
         method: "POST",
@@ -1966,6 +2002,9 @@ function ReceivablesTab({
       load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Write-off failed.");
+    } finally {
+      writeOffRef.current = null;
+      setWritingOffId(null);
     }
   };
 
@@ -1985,12 +2024,17 @@ function ReceivablesTab({
     return (
       <React.Fragment key={inv.id}>
         <tr
-          className={`hover:bg-blue-50/30 transition-colors border-b border-slate-100 ${rowBg}`}
+          onClick={() => setExpandedId(isExp ? null : inv.id)}
+          className={`cursor-pointer hover:bg-blue-50/30 transition-colors border-b border-slate-100 ${rowBg}`}
         >
           {/* expand + serial */}
           <td className="px-4 py-3 whitespace-nowrap">
             <button
-              onClick={() => setExpandedId(isExp ? null : inv.id)}
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setExpandedId(isExp ? null : inv.id);
+              }}
               className="flex items-center gap-1.5 group"
             >
               <ChevronRight
@@ -2045,7 +2089,9 @@ function ReceivablesTab({
             <div className="flex items-center gap-1.5">
               {inv.status !== "paid" && inv.status !== "written_off" && (
                 <button
-                  onClick={() => {
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
                     setPaymentModal(inv);
                     setPayAmt(String(inv.balance_due));
                   }}
@@ -2056,10 +2102,15 @@ function ReceivablesTab({
               )}
               {inv.status === "overdue" && (
                 <button
-                  onClick={() => handleWriteOff(inv)}
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    handleWriteOff(inv);
+                  }}
+                  disabled={writingOffId === inv.id}
                   className="text-[10px] font-bold text-purple-600 hover:text-purple-800 border border-purple-200 hover:bg-purple-50 px-2 py-1.5 rounded-lg transition-colors whitespace-nowrap"
                 >
-                  W/O
+                  {writingOffId === inv.id ? "..." : "W/O"}
                 </button>
               )}
             </div>

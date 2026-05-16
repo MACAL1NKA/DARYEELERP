@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle,
   Clock,
@@ -41,6 +41,16 @@ interface CashSale {
   department_id?: number | null;
   department_name?: string | null;
   department_type?: string | null;
+  items?: CashSaleItem[];
+}
+
+interface CashSaleItem {
+  id?: number;
+  part_id?: number;
+  part_name: string;
+  quantity: number | string;
+  unit_price: number | string;
+  subtotal: number | string;
 }
 
 const todayYmd = () => new Date().toISOString().slice(0, 10);
@@ -69,6 +79,58 @@ function MethodBadge({ method }: { method?: string | null }) {
   );
 }
 
+function SaleDetails({ sale }: { sale: CashSale }) {
+  const items = sale.items || [];
+  return (
+    <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+      <div className="mb-3 grid gap-3 text-[10px] uppercase md:grid-cols-3">
+        <div>
+          <p className="font-bold text-slate-400">Sale Reference</p>
+          <p className="font-mono font-extrabold text-slate-800">
+            {sale.serial_no}
+          </p>
+        </div>
+        <div>
+          <p className="font-bold text-slate-400">Payment Reference</p>
+          <p className="font-mono font-extrabold text-slate-800">
+            {sale.payment_reference || "Not recorded"}
+          </p>
+        </div>
+        <div>
+          <p className="font-bold text-slate-400">Payment Method</p>
+          <p className="font-extrabold text-slate-800">
+            {sale.payment_method_name || sale.payment_method || "Pending"}
+          </p>
+        </div>
+      </div>
+      {items.length > 0 ? (
+        <table className="w-full text-xs">
+          <tbody className="divide-y divide-slate-200">
+            {items.map((item, index) => (
+              <tr key={`${item.id || item.part_id || item.part_name}-${index}`}>
+                <td className="py-2 font-bold uppercase text-slate-700">
+                  {item.part_name}
+                </td>
+                <td className="py-2 text-right font-mono">{item.quantity}</td>
+                <td className="py-2 text-right font-mono">
+                  ${fmt(item.unit_price)}
+                </td>
+                <td className="py-2 text-right font-mono font-bold">
+                  ${fmt(item.subtotal)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="text-xs font-semibold text-slate-400">
+          No line items recorded for this sale.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function Cashier() {
   const authFetch = useAuthFetch();
   const { isManagement } = useAuth();
@@ -85,6 +147,8 @@ export default function Cashier() {
   const [methodFilter, setMethodFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [postingId, setPostingId] = useState<number | null>(null);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const postingRef = useRef<number | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
@@ -205,11 +269,13 @@ export default function Cashier() {
   );
 
   const approveSale = async (sale: CashSale) => {
+    if (postingRef.current) return;
     const method = selectedMethods[sale.id] || defaultMethod;
     if (!method) {
       setError("Create at least one active payment method in Admin Panel.");
       return;
     }
+    postingRef.current = sale.id;
     setPostingId(sale.id);
     setError("");
     try {
@@ -236,6 +302,7 @@ export default function Cashier() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Approval failed");
     } finally {
+      postingRef.current = null;
       setPostingId(null);
     }
   };
@@ -257,7 +324,7 @@ export default function Cashier() {
               departments={departmentFilter.departments}
               value={departmentFilter.value}
               onChange={departmentFilter.setValue}
-              allLabel="All Selling Departments"
+              allLabel="All Sales Departments"
             />
           )}
           <button
@@ -358,7 +425,7 @@ export default function Cashier() {
                   departments={departmentFilter.departments}
                   value={departmentFilter.value}
                   onChange={departmentFilter.setValue}
-                  allLabel="All Selling Departments"
+                  allLabel="All Sales Departments"
                   compact
                 />
               )}
@@ -387,7 +454,15 @@ export default function Cashier() {
               {filteredPending.map((sale) => {
                 const method = selectedMethods[sale.id] || defaultMethod;
                 return (
-                  <div key={sale.id} className="p-4 hover:bg-slate-50">
+                  <div
+                    key={sale.id}
+                    onClick={() =>
+                      setExpandedId((current) =>
+                        current === sale.id ? null : sale.id,
+                      )
+                    }
+                    className="cursor-pointer p-4 hover:bg-slate-50"
+                  >
                     <div className="mb-3 flex items-start justify-between gap-3">
                       <div>
                         <p className="font-mono text-sm font-extrabold text-blue-600">
@@ -410,7 +485,10 @@ export default function Cashier() {
                         ${fmt(sale.final_total)}
                       </p>
                     </div>
-                    <div className="grid grid-cols-12 gap-3">
+                    <div
+                      className="grid grid-cols-12 gap-3"
+                      onClick={(event) => event.stopPropagation()}
+                    >
                       <select
                         value={method}
                         onChange={(e) =>
@@ -451,6 +529,7 @@ export default function Cashier() {
                         Approve
                       </button>
                     </div>
+                    {expandedId === sale.id && <SaleDetails sale={sale} />}
                   </div>
                 );
               })}
@@ -472,7 +551,7 @@ export default function Cashier() {
                   departments={departmentFilter.departments}
                   value={departmentFilter.value}
                   onChange={departmentFilter.setValue}
-                  allLabel="All Selling Departments"
+                  allLabel="All Sales Departments"
                   compact
                 />
               )}
@@ -506,7 +585,15 @@ export default function Cashier() {
               </div>
             ) : (
               filteredApproved.map((sale) => (
-                <div key={sale.id} className="p-4 hover:bg-slate-50">
+                <div
+                  key={sale.id}
+                  onClick={() =>
+                    setExpandedId((current) =>
+                      current === sale.id ? null : sale.id,
+                    )
+                  }
+                  className="cursor-pointer p-4 hover:bg-slate-50"
+                >
                   <div className="mb-3 flex items-start justify-between gap-3">
                     <div>
                       <p className="font-mono text-sm font-extrabold text-slate-800">
@@ -531,9 +618,12 @@ export default function Cashier() {
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <MethodBadge method={sale.payment_method_name || sale.payment_method} />
+                    <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold uppercase text-slate-500">
+                      Sale Ref {sale.serial_no}
+                    </span>
                     {sale.payment_reference && (
                       <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold uppercase text-slate-500">
-                        Ref {sale.payment_reference}
+                        Payment Ref {sale.payment_reference}
                       </span>
                     )}
                     <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-2 py-1 text-[10px] font-bold uppercase text-green-700">
@@ -552,6 +642,7 @@ export default function Cashier() {
                         : sale.sale_date?.slice(11, 16)}
                     </span>
                   </div>
+                  {expandedId === sale.id && <SaleDetails sale={sale} />}
                 </div>
               ))
             )}
