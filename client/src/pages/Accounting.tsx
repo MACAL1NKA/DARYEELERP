@@ -69,24 +69,33 @@ interface CreditInvoice {
   customer_name: string;
   invoice_date: string;
   due_date: string;
+  subtotal?: number;
+  discount_amount?: number;
+  tax_amount?: number;
   total_amount: number;
   amount_paid: number;
   balance_due: number;
+  returned_amount?: number;
   status: string;
   department_id?: number | null;
   department_name?: string | null;
   department_type?: string | null;
+  items?: SaleItem[];
 }
 interface PurchaseOrder {
   id: number;
   po_number: string;
   supplier: string;
   target_location: string;
+  target_location_id?: number;
   status: string;
   total_items: number;
   received_items: number;
   expected_date: string | null;
+  notes?: string | null;
+  created_by?: string | null;
   created_at: string;
+  updated_at?: string;
 }
 interface InventorySummary {
   total_items: number;
@@ -283,6 +292,12 @@ export default function Accounting() {
   const [, setDateSales] = useState<Sale[]>([]);
   // ID of the expanded sale row in the daily sales table
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [expandedCreditInvoiceId, setExpandedCreditInvoiceId] = useState<
+    number | null
+  >(null);
+  const [expandedPurchaseOrderId, setExpandedPurchaseOrderId] = useState<
+    number | null
+  >(null);
   // Loading indicator for the monthly summary request
   const [loading, setLoading] = useState(true);
   // Loading indicator for the daily sales request
@@ -1568,41 +1583,173 @@ export default function Accounting() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredCreditInvoices.map((inv) => (
-                    <tr key={inv.id} className="hover:bg-blue-50/30">
-                      <td className="px-5 py-3">
-                        <p className="text-xs font-bold text-slate-800 font-mono">
-                          {inv.serial_no}
-                        </p>
-                        <p className="text-[10px] text-slate-400">
-                          {inv.customer_name} - due {inv.due_date?.slice(0, 10)}
-                        </p>
-                      </td>
-                      <td className="px-5 py-3 text-[11px] text-slate-500">
-                        DR Accounts Receivable / CR Revenue
-                      </td>
-                      <td className="px-5 py-3 text-right font-bold font-mono text-slate-700">
-                        ${fmt(Number(inv.total_amount))}
-                      </td>
-                      <td className="px-5 py-3 text-right font-bold font-mono text-blue-600">
-                        ${fmt(Number(inv.balance_due))}
-                      </td>
-                      <td className="px-5 py-3">
-                        <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold uppercase text-slate-600">
-                          {inv.status}
-                        </span>
-                      </td>
-                      <td className="px-5 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => printCreditSaleInvoice(inv, settings)}
-                          className="rounded-lg border border-blue-200 px-3 py-2 text-[10px] font-bold uppercase text-blue-600 hover:bg-blue-50"
+                  {filteredCreditInvoices.map((inv) => {
+                    const expanded = expandedCreditInvoiceId === inv.id;
+                    return (
+                      <React.Fragment key={inv.id}>
+                        <tr
+                          onClick={() =>
+                            setExpandedCreditInvoiceId(
+                              expanded ? null : inv.id,
+                            )
+                          }
+                          className={`cursor-pointer hover:bg-blue-50/30 ${
+                            expanded ? "bg-blue-50/20" : ""
+                          }`}
                         >
-                          <Printer size={12} className="inline" /> Print
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                          <td className="px-5 py-3">
+                            <div className="flex items-start gap-2">
+                              <ChevronRight
+                                size={14}
+                                className={`mt-0.5 text-slate-400 transition-transform ${
+                                  expanded ? "rotate-90 text-blue-500" : ""
+                                }`}
+                              />
+                              <div>
+                                <p className="font-mono text-xs font-bold text-slate-800">
+                                  {inv.serial_no}
+                                </p>
+                                <p className="text-[10px] text-slate-400">
+                                  {inv.customer_name} - due{" "}
+                                  {inv.due_date?.slice(0, 10)}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-5 py-3 text-[11px] text-slate-500">
+                            DR Accounts Receivable / CR Revenue
+                          </td>
+                          <td className="px-5 py-3 text-right font-bold font-mono text-slate-700">
+                            ${fmt(Number(inv.total_amount))}
+                          </td>
+                          <td className="px-5 py-3 text-right font-bold font-mono text-blue-600">
+                            ${fmt(Number(inv.balance_due))}
+                          </td>
+                          <td className="px-5 py-3">
+                            <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold uppercase text-slate-600">
+                              {inv.status}
+                            </span>
+                          </td>
+                          <td
+                            className="px-5 py-3 text-right"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                printCreditSaleInvoice(inv, settings)
+                              }
+                              className="rounded-lg border border-blue-200 px-3 py-2 text-[10px] font-bold uppercase text-blue-600 hover:bg-blue-50"
+                            >
+                              <Printer size={12} className="inline" /> Print
+                            </button>
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr>
+                            <td colSpan={6} className="bg-slate-50 px-6 py-4">
+                              <div className="grid gap-5 lg:grid-cols-[1fr_280px]">
+                                <div>
+                                  <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    Invoice items
+                                  </p>
+                                  {inv.items && inv.items.length > 0 ? (
+                                    <table className="w-full text-xs">
+                                      <thead>
+                                        <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-400">
+                                          <th className="pb-2 text-left font-extrabold">
+                                            Item
+                                          </th>
+                                          <th className="pb-2 text-right font-extrabold">
+                                            Qty
+                                          </th>
+                                          <th className="pb-2 text-right font-extrabold">
+                                            Unit
+                                          </th>
+                                          <th className="pb-2 text-right font-extrabold">
+                                            Total
+                                          </th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-slate-100">
+                                        {inv.items.map((item, index) => (
+                                          <tr
+                                            key={`${item.id || item.part_name}-${index}`}
+                                          >
+                                            <td className="py-2 font-bold uppercase text-slate-700">
+                                              {item.part_name}
+                                            </td>
+                                            <td className="py-2 text-right font-mono">
+                                              {item.quantity}
+                                            </td>
+                                            <td className="py-2 text-right font-mono">
+                                              ${fmt(item.unit_price)}
+                                            </td>
+                                            <td className="py-2 text-right font-mono font-bold">
+                                              ${fmt(item.subtotal)}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  ) : (
+                                    <p className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs font-semibold text-slate-400">
+                                      No line items recorded for this invoice.
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs">
+                                  <p className="mb-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    Invoice summary
+                                  </p>
+                                  <div className="space-y-2">
+                                    <div className="flex justify-between">
+                                      <span className="text-slate-500">
+                                        Subtotal
+                                      </span>
+                                      <span className="font-mono font-bold">
+                                        ${fmt(inv.subtotal ?? inv.total_amount)}
+                                      </span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                      <span className="text-slate-500">
+                                        Discount
+                                      </span>
+                                      <span className="font-mono font-bold text-orange-500">
+                                        ${fmt(inv.discount_amount || 0)}
+                                      </span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                      <span className="text-slate-500">Tax</span>
+                                      <span className="font-mono font-bold">
+                                        ${fmt(inv.tax_amount || 0)}
+                                      </span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                      <span className="text-slate-500">
+                                        Returned
+                                      </span>
+                                      <span className="font-mono font-bold text-amber-600">
+                                        ${fmt(inv.returned_amount || 0)}
+                                      </span>
+                                    </div>
+                                    <div className="flex justify-between border-t border-slate-200 pt-2">
+                                      <span className="font-extrabold text-slate-700">
+                                        Balance Due
+                                      </span>
+                                      <span className="font-mono font-extrabold text-blue-600">
+                                        ${fmt(inv.balance_due)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -1740,43 +1887,126 @@ export default function Accounting() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredPurchaseOrders.map((po) => (
-                    <tr key={po.id} className="hover:bg-blue-50/30">
-                      <td className="px-5 py-3">
-                        <p className="text-xs font-bold text-slate-800 font-mono">
-                          {po.po_number}
-                        </p>
-                        <p className="text-[10px] text-slate-400">
-                          {po.supplier}
-                        </p>
-                      </td>
-                      <td className="px-5 py-3 text-xs font-semibold text-slate-600">
-                        {po.target_location}
-                      </td>
-                      <td className="px-5 py-3 text-[11px] text-slate-500">
-                        {po.status === "received"
-                          ? "DR Inventory / CR Payables or Cash"
-                          : "Purchase commitment disclosure"}
-                      </td>
-                      <td className="px-5 py-3 text-right font-bold font-mono text-slate-700">
-                        {po.received_items}/{po.total_items}
-                      </td>
-                      <td className="px-5 py-3">
-                        <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold uppercase text-slate-600">
-                          {po.status}
-                        </span>
-                      </td>
-                      <td className="px-5 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => printPurchaseOrder(po, settings)}
-                          className="rounded-lg border border-blue-200 px-3 py-2 text-[10px] font-bold uppercase text-blue-600 hover:bg-blue-50"
+                  {filteredPurchaseOrders.map((po) => {
+                    const expanded = expandedPurchaseOrderId === po.id;
+                    return (
+                      <React.Fragment key={po.id}>
+                        <tr
+                          onClick={() =>
+                            setExpandedPurchaseOrderId(
+                              expanded ? null : po.id,
+                            )
+                          }
+                          className={`cursor-pointer hover:bg-blue-50/30 ${
+                            expanded ? "bg-blue-50/20" : ""
+                          }`}
                         >
-                          <Printer size={12} className="inline" /> Print
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                          <td className="px-5 py-3">
+                            <div className="flex items-start gap-2">
+                              <ChevronRight
+                                size={14}
+                                className={`mt-0.5 text-slate-400 transition-transform ${
+                                  expanded ? "rotate-90 text-blue-500" : ""
+                                }`}
+                              />
+                              <div>
+                                <p className="font-mono text-xs font-bold text-slate-800">
+                                  {po.po_number}
+                                </p>
+                                <p className="text-[10px] text-slate-400">
+                                  {po.supplier}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-5 py-3 text-xs font-semibold text-slate-600">
+                            {po.target_location}
+                          </td>
+                          <td className="px-5 py-3 text-[11px] text-slate-500">
+                            {po.status === "received"
+                              ? "DR Inventory / CR Payables or Cash"
+                              : "Purchase commitment disclosure"}
+                          </td>
+                          <td className="px-5 py-3 text-right font-bold font-mono text-slate-700">
+                            {po.received_items}/{po.total_items}
+                          </td>
+                          <td className="px-5 py-3">
+                            <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold uppercase text-slate-600">
+                              {po.status}
+                            </span>
+                          </td>
+                          <td
+                            className="px-5 py-3 text-right"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => printPurchaseOrder(po, settings)}
+                              className="rounded-lg border border-blue-200 px-3 py-2 text-[10px] font-bold uppercase text-blue-600 hover:bg-blue-50"
+                            >
+                              <Printer size={12} className="inline" /> Print
+                            </button>
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr>
+                            <td colSpan={6} className="bg-slate-50 px-6 py-4">
+                              <div className="grid gap-3 text-xs md:grid-cols-4">
+                                <div>
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Supplier
+                                  </p>
+                                  <p className="font-extrabold text-slate-800">
+                                    {po.supplier}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Target Location
+                                  </p>
+                                  <p className="font-extrabold text-slate-800">
+                                    {po.target_location}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Expected Date
+                                  </p>
+                                  <p className="font-mono font-extrabold text-slate-800">
+                                    {po.expected_date?.slice(0, 10) || "-"}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Created By
+                                  </p>
+                                  <p className="font-extrabold text-slate-800">
+                                    {po.created_by || "System"}
+                                  </p>
+                                </div>
+                                <div className="md:col-span-2">
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Item Progress
+                                  </p>
+                                  <p className="font-mono text-lg font-extrabold text-blue-600">
+                                    {po.received_items}/{po.total_items}
+                                  </p>
+                                </div>
+                                <div className="md:col-span-2">
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Notes
+                                  </p>
+                                  <p className="font-semibold text-slate-600">
+                                    {po.notes || "No notes recorded."}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             )}

@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   BarChart3,
   BookOpen,
+  ChevronRight,
   CreditCard,
   DollarSign,
   FileText,
@@ -1712,12 +1713,22 @@ export default function Ledgers() {
                                   className="cursor-pointer hover:bg-blue-50/30"
                                 >
                               <td className="px-5 py-3">
-                                <p className="font-mono text-sm font-extrabold text-slate-900">
-                                  {invoice.serial_no}
-                                </p>
-                                <p className="text-[10px] font-bold uppercase text-slate-400">
-                                  {invoice.status}
-                                </p>
+                                <div className="flex items-start gap-2">
+                                  <ChevronRight
+                                    size={14}
+                                    className={`mt-0.5 text-slate-400 transition-transform ${
+                                      expanded ? "rotate-90 text-blue-500" : ""
+                                    }`}
+                                  />
+                                  <div>
+                                    <p className="font-mono text-sm font-extrabold text-slate-900">
+                                      {invoice.serial_no}
+                                    </p>
+                                    <p className="text-[10px] font-bold uppercase text-slate-400">
+                                      {invoice.status}
+                                    </p>
+                                  </div>
+                                </div>
                               </td>
                               <td className="px-5 py-3 text-xs font-semibold text-slate-500">
                                 <p>{invoice.invoice_date?.slice(0, 10)}</p>
@@ -1852,22 +1863,84 @@ export default function Ledgers() {
               <tbody className="divide-y divide-slate-100">
                 {invoices
                   .filter((invoice) => Number(invoice.balance_due || 0) > 0)
-                  .map((invoice) => (
-                    <tr key={invoice.id} className="hover:bg-blue-50/30">
-                      <td className="px-5 py-3 text-sm font-bold text-slate-800">
-                        {invoice.customer_name}
-                      </td>
-                      <td className="px-5 py-3 font-mono text-sm font-bold text-slate-700">
-                        {invoice.serial_no}
-                      </td>
-                      <td className="px-5 py-3 text-xs font-bold text-slate-500">
-                        {agingBucket(invoice)}
-                      </td>
-                      <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-blue-600">
-                        ${fmt(invoice.balance_due)}
-                      </td>
-                    </tr>
-                  ))}
+                  .map((invoice) => {
+                    const expanded = expandedLedgerInvoiceId === invoice.id;
+                    return (
+                      <Fragment key={invoice.id}>
+                        <tr
+                          onClick={() =>
+                            setExpandedLedgerInvoiceId(
+                              expanded ? null : invoice.id,
+                            )
+                          }
+                          className={`cursor-pointer hover:bg-blue-50/30 ${
+                            expanded ? "bg-blue-50/20" : ""
+                          }`}
+                        >
+                          <td className="px-5 py-3 text-sm font-bold text-slate-800">
+                            <div className="flex items-start gap-2">
+                              <ChevronRight
+                                size={14}
+                                className={`mt-0.5 text-slate-400 transition-transform ${
+                                  expanded ? "rotate-90 text-blue-500" : ""
+                                }`}
+                              />
+                              <span>{invoice.customer_name}</span>
+                            </div>
+                          </td>
+                          <td className="px-5 py-3 font-mono text-sm font-bold text-slate-700">
+                            {invoice.serial_no}
+                          </td>
+                          <td className="px-5 py-3 text-xs font-bold text-slate-500">
+                            {agingBucket(invoice)}
+                          </td>
+                          <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-blue-600">
+                            ${fmt(invoice.balance_due)}
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr>
+                            <td colSpan={4} className="bg-slate-50 px-5 py-4">
+                              <div className="grid gap-3 text-xs md:grid-cols-4">
+                                <div>
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Invoice Date
+                                  </p>
+                                  <p className="font-mono font-extrabold text-slate-800">
+                                    {invoice.invoice_date?.slice(0, 10) || "-"}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Due Date
+                                  </p>
+                                  <p className="font-mono font-extrabold text-slate-800">
+                                    {invoice.due_date?.slice(0, 10) || "-"}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Amount Paid
+                                  </p>
+                                  <p className="font-mono font-extrabold text-green-600">
+                                    ${fmt(invoice.amount_paid)}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[10px] font-bold uppercase text-slate-400">
+                                    Net Invoiced
+                                  </p>
+                                  <p className="font-mono font-extrabold text-slate-800">
+                                    ${fmt(invoiceNetAmount(invoice))}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
               </tbody>
             </table>
           </div>

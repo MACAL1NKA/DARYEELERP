@@ -16,6 +16,7 @@ import {
   XCircle,
   RefreshCw,
   Printer,
+  ChevronRight,
 } from "lucide-react";
 import API_BASE_URL from "./../config";
 import { useAuth, useAuthFetch } from "../AuthContext";
@@ -1061,7 +1062,9 @@ function DraftCashSalesPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {sales.map((sale) => (
+              {sales.map((sale) => {
+                const expanded = expandedId === sale.id;
+                return (
                 <React.Fragment key={sale.id}>
                   <tr
                     onClick={() =>
@@ -1069,15 +1072,27 @@ function DraftCashSalesPanel({
                         current === sale.id ? null : sale.id,
                       )
                     }
-                    className="cursor-pointer hover:bg-blue-50/30"
+                    className={`cursor-pointer hover:bg-blue-50/30 ${
+                      expanded ? "bg-blue-50/20" : ""
+                    }`}
                   >
                   <td className="px-5 py-3">
-                    <p className="font-mono text-xs font-extrabold text-blue-600">
-                      {sale.serial_no}
-                    </p>
-                    <p className="text-[11px] font-semibold capitalize text-slate-500">
-                      {sale.customer_name}
-                    </p>
+                    <div className="flex items-start gap-2">
+                      <ChevronRight
+                        size={14}
+                        className={`mt-0.5 text-slate-400 transition-transform ${
+                          expanded ? "rotate-90 text-blue-500" : ""
+                        }`}
+                      />
+                      <div>
+                        <p className="font-mono text-xs font-extrabold text-blue-600">
+                          {sale.serial_no}
+                        </p>
+                        <p className="text-[11px] font-semibold capitalize text-slate-500">
+                          {sale.customer_name}
+                        </p>
+                      </div>
+                    </div>
                   </td>
                   <td className="px-5 py-3 text-xs font-semibold text-slate-500">
                     {sale.sale_date?.slice(0, 10)}
@@ -1136,7 +1151,7 @@ function DraftCashSalesPanel({
                     </div>
                   </td>
                   </tr>
-                  {expandedId === sale.id && (
+                  {expanded && (
                     <tr>
                       <td
                         colSpan={showDepartment ? 6 : 5}
@@ -1147,7 +1162,8 @@ function DraftCashSalesPanel({
                     </tr>
                   )}
                 </React.Fragment>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         )}

@@ -3089,9 +3089,22 @@ function PurchasesTab({
             {filtered.map((p) => (
               // ✅ Key on Fragment — fixes adjacent element warning
               <Fragment key={p.id}>
-                <tr className="hover:bg-slate-50 transition-colors border-b border-slate-100">
+                <tr
+                  onClick={() => setExpanded(expanded === p.id ? null : p.id)}
+                  className={`cursor-pointer border-b border-slate-100 transition-colors hover:bg-slate-50 ${
+                    expanded === p.id ? "bg-blue-50/20" : ""
+                  }`}
+                >
                   <td className="px-4 py-3 text-sm font-bold text-slate-800 font-mono">
-                    {p.purchase_number}
+                    <div className="flex items-center gap-2">
+                      <ChevronRight
+                        size={14}
+                        className={`text-slate-400 transition-transform ${
+                          expanded === p.id ? "rotate-90 text-blue-500" : ""
+                        }`}
+                      />
+                      {p.purchase_number}
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-sm text-slate-600">
                     {p.supplier}
@@ -3119,9 +3132,11 @@ function PurchasesTab({
                   </td>
                   <td className="px-4 py-3">
                     <button
-                      onClick={() =>
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
                         setExpanded(expanded === p.id ? null : p.id)
-                      }
+                      }}
                       className="p-1.5 hover:bg-slate-100 rounded-lg transition-colors text-slate-400 hover:text-slate-600"
                     >
                       <Eye size={15} />
@@ -3129,14 +3144,15 @@ function PurchasesTab({
                   </td>
                 </tr>
 
-                {expanded === p.id && p.items && (
+                {expanded === p.id && (
                   <tr className="bg-slate-50">
                     <td colSpan={9} className="px-6 py-4">
                       <p className="text-[10px] font-bold text-slate-500 uppercase mb-2">
                         Items in this purchase
                       </p>
                       <div className="space-y-1">
-                        {p.items.map((item, idx) => (
+                        {(p.items || []).length > 0 ? (
+                          p.items?.map((item, idx) => (
                           <div
                             key={idx}
                             className="flex items-center justify-between bg-white rounded-lg px-3 py-2 border border-slate-100"
@@ -3152,7 +3168,12 @@ function PurchasesTab({
                               </span>
                             </div>
                           </div>
-                        ))}
+                          ))
+                        ) : (
+                          <div className="rounded-lg border border-slate-100 bg-white px-3 py-3 text-sm font-semibold text-slate-400">
+                            No line items recorded for this purchase.
+                          </div>
+                        )}
                       </div>
                     </td>
                   </tr>
