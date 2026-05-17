@@ -265,6 +265,15 @@ async function assertDepartmentLocationAccess(db, req, locationId, message) {
 }
 
 const SALES_DEPARTMENT_TYPES = ["selling", "store"];
+const SALES_RETURN_MODULE = "sales_returns";
+const SALES_RETURN_DEFAULT_PERMISSIONS = {
+  admin: true,
+  manager: true,
+  accountant: false,
+  cashier: true,
+  staff: false,
+  store: false,
+};
 
 function requireSalesPostingRole(req) {
   if (
@@ -282,6 +291,39 @@ function requireCashierApprovalRole(req) {
       403,
       "Only cashiers or management can approve received cash",
     );
+  }
+}
+
+async function canUseModulePermission(db, req, module, defaultPermissions) {
+  const role = req.user?.role;
+  if (role === "admin") return true;
+  if (!role) return false;
+
+  try {
+    const overrideRes = await db.query(
+      "SELECT can_access FROM user_permissions WHERE user_id = $1 AND module = $2",
+      [req.user.id, module],
+    );
+    if (overrideRes.rows.length) return Boolean(overrideRes.rows[0].can_access);
+  } catch (err) {
+    if (err.code !== "42P01") throw err;
+  }
+
+  const permissions = await getAppSetting(db, "permissions", null);
+  const configured = permissions?.[role]?.[module];
+  if (typeof configured === "boolean") return configured;
+  return Boolean(defaultPermissions[role]);
+}
+
+async function requireSalesReturnPermission(db, req) {
+  const allowed = await canUseModulePermission(
+    db,
+    req,
+    SALES_RETURN_MODULE,
+    SALES_RETURN_DEFAULT_PERMISSIONS,
+  );
+  if (!allowed) {
+    throw httpError(403, "You do not have permission to post sales returns");
   }
 }
 
@@ -2375,6 +2417,7 @@ app.post("/api/cash-sales/:id/return", requireAuth, async (req, res) => {
   const client = await pool.connect();
 
   try {
+    await requireSalesReturnPermission(client, req);
     await ensureCashSalesDepartmentColumn();
     await ensureInventoryAuditTables();
     await ensureInventoryPricingSchema(pool);
@@ -3054,6 +3097,7 @@ app.post("/api/credit-sales/:id/return", requireAuth, async (req, res) => {
   const client = await pool.connect();
 
   try {
+    await requireSalesReturnPermission(client, req);
     await ensureCreditReturnTables();
     await ensureInventoryAuditTables();
     await ensureInventoryPricingSchema(pool);

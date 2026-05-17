@@ -1294,6 +1294,8 @@ function CreditReturnsTab({
 }) {
   const authFetch = useAuthFetch();
   const toast = useToast();
+  const { canAccess } = useSettings();
+  const canPostReturns = canAccess("sales_returns");
   const [invoices, setInvoices] = useState<CreditInvoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -1320,8 +1322,30 @@ function CreditReturnsTab({
   };
 
   useEffect(() => {
+    if (!canPostReturns) {
+      setInvoices([]);
+      setSelected(null);
+      setReturnQtys({});
+      return;
+    }
     load();
-  }, [refresh, departmentId]);
+  }, [refresh, departmentId, canPostReturns]);
+
+  if (!canPostReturns) {
+    return (
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-8 text-center shadow-sm">
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-white text-amber-600">
+          <XCircle size={24} />
+        </div>
+        <h3 className="text-lg font-extrabold text-slate-800">
+          Returns require permission
+        </h3>
+        <p className="mx-auto mt-2 max-w-xl text-xs font-semibold uppercase tracking-wider text-amber-700">
+          Ask an admin to enable Sales Returns permission for this user or role.
+        </p>
+      </div>
+    );
+  }
 
   const itemReturnable = (item: InvoiceItem) =>
     Number(
@@ -1403,6 +1427,10 @@ function CreditReturnsTab({
 
   const postReturn = async () => {
     if (postingRef.current) return;
+    if (!canPostReturns) {
+      toast.error("You do not have permission to return credit sales.");
+      return;
+    }
     if (!selected) return;
     if (returnLines.length === 0) {
       toast.warning("Select at least one item quantity to return.");
@@ -3640,11 +3668,17 @@ type Tab = "new-invoice" | "returns" | "receivables" | "aging" | "journal";
 
 export default function CreditSales() {
   const { isManagement } = useAuth();
+  const { canAccess } = useSettings();
   const departmentFilter = useDepartmentFilter({ types: ["selling", "store"] });
   const [activeTab, setActiveTab] = useState<Tab>("new-invoice");
   const [refreshKey, setRefreshKey] = useState(0);
+  const canPostReturns = canAccess("sales_returns");
 
   const refresh = () => setRefreshKey((k) => k + 1);
+
+  useEffect(() => {
+    if (!canPostReturns && activeTab === "returns") setActiveTab("new-invoice");
+  }, [activeTab, canPostReturns]);
 
   const tabs: { id: Tab; label: string; icon: any; sub: string }[] = [
     {
@@ -3653,12 +3687,16 @@ export default function CreditSales() {
       icon: FileText,
       sub: "IFRS 15 entry",
     },
-    {
-      id: "returns",
-      label: "Returns",
-      icon: Undo2,
-      sub: "Credit notes",
-    },
+    ...(canPostReturns
+      ? [
+          {
+            id: "returns" as Tab,
+            label: "Returns",
+            icon: Undo2,
+            sub: "Credit notes",
+          },
+        ]
+      : []),
     {
       id: "receivables",
       label: "Receivables",

@@ -83,6 +83,7 @@ const MODULE_LABELS: Record<string, string> = {
   cashier: "Cashier",
   cash_sales: "Cash Sales",
   credit_sales: "Credit Sales",
+  sales_returns: "Sales Returns",
   inventory: "Inventory",
   accounting: "Accounting",
   ledgers: "Ledgers",
@@ -90,6 +91,7 @@ const MODULE_LABELS: Record<string, string> = {
   stock_lookup: "Stock Lookup",
   transfers: "Transfers",
   settings: "Settings",
+  others: "Others",
 };
 
 const ROLE_COLORS: Record<string, string> = {

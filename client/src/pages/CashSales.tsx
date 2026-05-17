@@ -195,7 +195,9 @@ export default function CashSales() {
   const authFetch = useAuthFetch();
   const toast = useToast();
   const { isManagement } = useAuth();
+  const { canAccess } = useSettings();
   const departmentFilter = useDepartmentFilter({ types: ["selling", "store"] });
+  const canPostReturns = canAccess("sales_returns");
   // =====================
   // State Management
   // =====================
@@ -227,6 +229,10 @@ export default function CashSales() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [savingMode, setSavingMode] = useState<"sale" | "draft" | null>(null);
   const savingRef = useRef(false);
+
+  useEffect(() => {
+    if (!canPostReturns && activeView === "returns") setActiveView("new");
+  }, [activeView, canPostReturns]);
 
   // Initial load
   useEffect(() => {
@@ -479,7 +485,9 @@ export default function CashSales() {
             { id: "new", label: "New Sale", icon: ShoppingCart },
             { id: "sales", label: "Cash Sales", icon: CheckCircle },
             { id: "drafts", label: "Drafts", icon: FileText },
-            { id: "returns", label: "Returns", icon: RotateCcw },
+            ...(canPostReturns
+              ? [{ id: "returns", label: "Returns", icon: RotateCcw }]
+              : []),
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeView === tab.id;
@@ -907,17 +915,14 @@ function DraftCashSalesPanel({
   onChanged: () => void;
 }) {
   const authFetch = useAuthFetch();
-  const { user } = useAuth();
-  const { settings } = useSettings();
+  const { settings, canAccess } = useSettings();
   const toast = useToast();
+  const canPostReturns = canAccess("sales_returns");
   const [sales, setSales] = useState<CashSaleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [postingId, setPostingId] = useState<number | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const postingRef = useRef(false);
-  const canApproveCash = ["admin", "manager", "cashier", "store"].includes(
-    user?.role || "",
-  );
 
   const load = () => {
     setLoading(true);
@@ -936,15 +941,15 @@ function DraftCashSalesPanel({
 
   const postAction = async (
     sale: CashSaleRecord,
-    action: "pay" | "unpaid" | "return",
+    action: "unpaid" | "return",
   ) => {
     if (postingRef.current) return;
+    if (action === "return" && !canPostReturns) {
+      toast.error("You do not have permission to return cash sales.");
+      return;
+    }
     const label =
-      action === "pay"
-        ? "mark this draft as paid"
-        : action === "unpaid"
-          ? "mark this draft as unpaid"
-          : "return this draft";
+      action === "unpaid" ? "send this draft to cashier" : "return this draft";
     postingRef.current = true;
     setPostingId(sale.id);
     if (!window.confirm(`Are you sure you want to ${label}?`)) {
@@ -956,23 +961,21 @@ function DraftCashSalesPanel({
       const path =
         action === "return"
           ? `${API_BASE_URL}/api/cash-sales/${sale.id}/return`
-          : `${API_BASE_URL}/api/cash-sales/${sale.id}/${action}`;
+          : `${API_BASE_URL}/api/cash-sales/${sale.id}/unpaid`;
       const res = await authFetch(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body:
           action === "return"
             ? JSON.stringify({ full_return: true, notes: "Draft returned" })
-            : JSON.stringify({ payment_method: "cash" }),
+            : JSON.stringify({}),
       });
       const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || "Action failed");
       toast.success(
-        action === "pay"
-          ? "Draft marked as paid."
-          : action === "unpaid"
-            ? "Draft marked as unpaid."
-            : "Draft returned.",
+        action === "unpaid"
+          ? "Draft sent to cashier as unpaid."
+          : "Draft returned.",
       );
       onChanged();
       load();
@@ -988,12 +991,9 @@ function DraftCashSalesPanel({
     (sum, sale) => sum + Number(sale.final_total || 0),
     0,
   );
-  const paidTotal = sales
-    .filter((sale) => ["paid", "partially_returned"].includes(sale.status))
-    .reduce(
-      (sum, sale) => sum + Number(sale.net_total ?? sale.final_total ?? 0),
-      0,
-    );
+  const awaitingCashierCount = sales.filter(
+    (sale) => sale.status === "unpaid",
+  ).length;
   const unpaidTotal = sales
     .filter((sale) => sale.status === "unpaid")
     .reduce((sum, sale) => sum + Number(sale.final_total || 0), 0);
@@ -1019,10 +1019,10 @@ function DraftCashSalesPanel({
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            Paid Total
+            Awaiting Cashier
           </p>
-          <p className="mt-1 font-mono text-2xl font-extrabold text-green-600">
-            ${fmt(paidTotal)}
+          <p className="mt-1 font-mono text-2xl font-extrabold text-amber-600">
+            {awaitingCashierCount}
           </p>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1129,26 +1129,16 @@ function DraftCashSalesPanel({
                       >
                         <Printer size={13} className="inline" /> Print
                       </button>
-                      {canApproveCash &&
-                        ["draft", "unpaid"].includes(sale.status) && (
-                          <button
-                            disabled={postingId === sale.id}
-                            onClick={() => postAction(sale, "pay")}
-                            className="rounded-lg bg-green-600 px-3 py-2 text-[10px] font-bold uppercase text-white hover:bg-green-700 disabled:opacity-50"
-                          >
-                            <CheckCircle size={13} className="inline" /> Paid
-                          </button>
-                        )}
                       {sale.status === "draft" && (
                         <button
                           disabled={postingId === sale.id}
                           onClick={() => postAction(sale, "unpaid")}
                           className="rounded-lg border border-red-200 px-3 py-2 text-[10px] font-bold uppercase text-red-600 hover:bg-red-50 disabled:opacity-50"
                         >
-                          <Clock size={13} className="inline" /> Unpaid
+                          <Clock size={13} className="inline" /> Send Cashier
                         </button>
                       )}
-                      {sale.status !== "returned" && (
+                      {canPostReturns && sale.status !== "returned" && (
                         <button
                           disabled={postingId === sale.id}
                           onClick={() => postAction(sale, "return")}
@@ -1405,6 +1395,8 @@ function CashReturnsPanel({
 }) {
   const authFetch = useAuthFetch();
   const toast = useToast();
+  const { canAccess } = useSettings();
+  const canPostReturns = canAccess("sales_returns");
   const [sales, setSales] = useState<CashSaleRecord[]>([]);
   const [selected, setSelected] = useState<CashSaleRecord | null>(null);
   const [search, setSearch] = useState("");
@@ -1424,8 +1416,30 @@ function CashReturnsPanel({
   };
 
   useEffect(() => {
+    if (!canPostReturns) {
+      setSales([]);
+      setSelected(null);
+      setReturnQtys({});
+      return;
+    }
     load();
-  }, [refreshKey, departmentId]);
+  }, [refreshKey, departmentId, canPostReturns]);
+
+  if (!canPostReturns) {
+    return (
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-8 text-center shadow-sm">
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-white text-amber-600">
+          <XCircle size={24} />
+        </div>
+        <h3 className="text-lg font-extrabold text-slate-800">
+          Returns require permission
+        </h3>
+        <p className="mx-auto mt-2 max-w-xl text-xs font-semibold uppercase tracking-wider text-amber-700">
+          Ask an admin to enable Sales Returns permission for this user or role.
+        </p>
+      </div>
+    );
+  }
 
   const returnable = (item: CashSaleItem) =>
     Number(
@@ -1497,6 +1511,10 @@ function CashReturnsPanel({
 
   const postReturn = async () => {
     if (postingRef.current) return;
+    if (!canPostReturns) {
+      toast.error("You do not have permission to return cash sales.");
+      return;
+    }
     if (!selected || returnLines.length === 0) {
       toast.warning("Select at least one item quantity to return.");
       return;
