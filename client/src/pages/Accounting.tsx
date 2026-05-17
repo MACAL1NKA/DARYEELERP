@@ -12,15 +12,23 @@ import {
   Package,
   FileText,
   Landmark,
+  Printer,
 } from "lucide-react";
 import API_BASE_URL from "./../config";
 import React from "react";
 import { useAuth, useAuthFetch } from "../AuthContext";
+import { useSettings } from "../SettingsContext";
 import {
   DepartmentBadge,
   DepartmentFilter,
   useDepartmentFilter,
 } from "../components/DepartmentFilter";
+import {
+  printCashSaleInvoice,
+  printCreditSaleInvoice,
+  printPurchaseOrder,
+  printReport,
+} from "../printing";
 
 // =====================
 // Helpers & Types
@@ -231,6 +239,7 @@ function StatCard({
 export default function Accounting() {
   const authFetch = useAuthFetch();
   const { isManagement } = useAuth();
+  const { settings } = useSettings();
   const departmentFilter = useDepartmentFilter();
   // =====================
   // State
@@ -737,6 +746,238 @@ export default function Accounting() {
     </div>
   );
 
+  const activeDepartmentLabel = departmentFilter.queryValue
+    ? departmentFilter.departments.find(
+        (department) => String(department.id) === departmentFilter.queryValue,
+      )?.name || "Selected Department"
+    : "All Departments";
+
+  const printCashLedgerReport = () => {
+    printReport(
+      {
+        title: "Cash Sales Report",
+        number: `CASH-${ledgerDateFrom}-${ledgerDateTo}`,
+        date: toYMD(today),
+        meta: [
+          { label: "Period", value: `${ledgerDateFrom} to ${ledgerDateTo}` },
+          { label: "Status Filter", value: cashStatusFilter },
+          { label: "Department", value: activeDepartmentLabel },
+        ],
+        reportGroups: [
+          {
+            title: "Summary",
+            rows: [
+              { label: "Paid Sales", value: `$${fmt(datePaidTotal)}` },
+              { label: "Draft Sales", value: `$${fmt(dateDraftTotal)}` },
+              { label: "Records", value: String(filteredLedgerSales.length) },
+              {
+                label: "Grand Total",
+                value: `$${fmt(grandTotal)}`,
+                emphasis: true,
+              },
+            ],
+          },
+          {
+            title: "Transactions",
+            rows: filteredLedgerSales.slice(0, 40).map((sale) => ({
+              label: `${sale.serial_no} - ${sale.customer_name}`,
+              value: `$${fmt(saleNetTotal(sale))}`,
+            })),
+          },
+        ],
+      },
+      settings,
+    );
+  };
+
+  const printCreditLedgerReport = () => {
+    printReport(
+      {
+        title: "Credit Sales Report",
+        number: `CREDIT-${creditDateFrom}-${creditDateTo}`,
+        date: toYMD(today),
+        meta: [
+          { label: "Period", value: `${creditDateFrom} to ${creditDateTo}` },
+          { label: "Status Filter", value: creditStatusFilter },
+          { label: "Department", value: activeDepartmentLabel },
+        ],
+        reportGroups: [
+          {
+            title: "Summary",
+            rows: [
+              { label: "Credit Revenue", value: `$${fmt(creditTotal)}` },
+              { label: "Receivables", value: `$${fmt(receivableTotal)}` },
+              { label: "Overdue Exposure", value: `$${fmt(overdueTotal)}` },
+              {
+                label: "Invoices",
+                value: String(filteredCreditInvoices.length),
+                emphasis: true,
+              },
+            ],
+          },
+          {
+            title: "Invoices",
+            rows: filteredCreditInvoices.slice(0, 40).map((invoice) => ({
+              label: `${invoice.serial_no} - ${invoice.customer_name}`,
+              value: `$${fmt(Number(invoice.balance_due || 0))}`,
+            })),
+          },
+        ],
+      },
+      settings,
+    );
+  };
+
+  const printPurchaseOrdersReport = () => {
+    printReport(
+      {
+        title: "Purchase Orders Report",
+        number: `PO-${purchaseDateFrom}-${purchaseDateTo}`,
+        date: toYMD(today),
+        meta: [
+          { label: "Period", value: `${purchaseDateFrom} to ${purchaseDateTo}` },
+          { label: "Status Filter", value: purchaseStatusFilter },
+          { label: "Department", value: activeDepartmentLabel },
+        ],
+        reportGroups: [
+          {
+            title: "Summary",
+            rows: [
+              {
+                label: "Inventory Value",
+                value: `$${fmt(Number(inventorySummary.total_value || 0))}`,
+              },
+              { label: "Open Purchase Orders", value: String(openPurchaseOrders) },
+              { label: "Ordered Items", value: String(orderedItems) },
+              {
+                label: "Received Items",
+                value: String(receivedItems),
+                emphasis: true,
+              },
+            ],
+          },
+          {
+            title: "Orders",
+            rows: filteredPurchaseOrders.slice(0, 40).map((po) => ({
+              label: `${po.po_number} - ${po.supplier}`,
+              value: `${po.received_items}/${po.total_items}`,
+            })),
+          },
+        ],
+      },
+      settings,
+    );
+  };
+
+  const printFinancialStatements = () => {
+    printReport(
+      {
+        title: "IFRS Financial Statements",
+        number: `RPT-${reportDateFrom}-${reportDateTo}`,
+        date: toYMD(today),
+        meta: [
+          { label: "Period", value: `${reportDateFrom} to ${reportDateTo}` },
+          { label: "Department", value: activeDepartmentLabel },
+        ],
+        reportGroups: [
+          {
+            title: "Profit or Loss",
+            rows: [
+              {
+                label: "Gross Revenue",
+                value: `$${fmt(Number(pl.gross_revenue || 0))}`,
+              },
+              {
+                label: "Returns / Allowances",
+                value: `$${fmt(Number(pl.returns_allowances || 0))}`,
+                negative: true,
+              },
+              {
+                label: "Net Revenue",
+                value: `$${fmt(Number(pl.net_revenue || 0))}`,
+              },
+              {
+                label: "Gross Profit",
+                value: `$${fmt(Number(pl.gross_profit || 0))}`,
+              },
+              {
+                label: "Net Profit",
+                value: `$${fmt(Number(pl.net_profit || 0))}`,
+                emphasis: true,
+              },
+            ],
+          },
+          {
+            title: "Financial Position",
+            rows: [
+              {
+                label: "Total Assets",
+                value: `$${fmt(Number(bs.total_assets || 0))}`,
+              },
+              {
+                label: "Total Liabilities",
+                value: `$${fmt(Number(bs.total_liabilities || 0))}`,
+              },
+              {
+                label: "Total Equity",
+                value: `$${fmt(Number(bs.total_equity || 0))}`,
+              },
+              {
+                label: "Liabilities + Equity",
+                value: `$${fmt(Number(bs.total_liabilities_and_equity || 0))}`,
+                emphasis: true,
+              },
+            ],
+          },
+          {
+            title: "Cash Flow",
+            rows: [
+              {
+                label: "Operating Cash Flow",
+                value: `$${fmt(Number(cf.net_operating_cash_flow || 0))}`,
+              },
+              {
+                label: "Investing Cash Flow",
+                value: `$${fmt(Number(cf.net_investing_cash_flow || 0))}`,
+              },
+              {
+                label: "Financing Cash Flow",
+                value: `$${fmt(Number(cf.net_financing_cash_flow || 0))}`,
+              },
+              {
+                label: "Net Cash Flow",
+                value: `$${fmt(Number(cf.net_cash_flow || 0))}`,
+                emphasis: true,
+              },
+            ],
+          },
+          {
+            title: "Controls",
+            rows: [
+              {
+                label: "Journal Entries",
+                value: String(controls.journal_entries ?? 0),
+              },
+              {
+                label: "Journal Lines",
+                value: String(controls.journal_lines ?? 0),
+              },
+              {
+                label: "Inventory Items",
+                value: String(controls.inventory_items ?? 0),
+              },
+              {
+                label: "Fixed Assets",
+                value: String(controls.fixed_assets ?? 0),
+              },
+            ],
+          },
+        ],
+      },
+      settings,
+    );
+  };
+
   return (
     <div className="pt-4 px-8 pb-24 bg-slate-50 min-h-screen font-sans">
       {/* ── HEADER & NAVIGATION ── */}
@@ -941,6 +1182,13 @@ export default function Accounting() {
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-3">
+                    <button
+                      type="button"
+                      onClick={printCashLedgerReport}
+                      className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[10px] font-extrabold uppercase text-blue-700 hover:bg-blue-100"
+                    >
+                      <Printer size={13} /> Print Report
+                    </button>
                     <div className="flex items-center gap-2">
                       <div className="flex flex-col">
                         <label className="text-[9px] font-bold uppercase text-slate-400 mb-0.5 tracking-wider">
@@ -1062,13 +1310,27 @@ export default function Accounting() {
                                 </p>
                               )}
                             </td>
-                            <td className="px-5 py-3.5 text-center">
-                              <ChevronRight
-                                size={14}
-                                className={`text-slate-400 transition-transform duration-200 ${
-                                  expandedId === sale.id ? "rotate-90" : ""
-                                }`}
-                              />
+                            <td
+                              className="px-5 py-3.5 text-center"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    printCashSaleInvoice(sale, settings)
+                                  }
+                                  className="rounded-lg border border-blue-200 px-2 py-1.5 text-[10px] font-bold uppercase text-blue-600 hover:bg-blue-50"
+                                >
+                                  <Printer size={12} className="inline" /> Print
+                                </button>
+                                <ChevronRight
+                                  size={14}
+                                  className={`text-slate-400 transition-transform duration-200 ${
+                                    expandedId === sale.id ? "rotate-90" : ""
+                                  }`}
+                                />
+                              </div>
                             </td>
                           </tr>
 
@@ -1220,6 +1482,13 @@ export default function Accounting() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={printCreditLedgerReport}
+                  className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[10px] font-extrabold uppercase text-blue-700 hover:bg-blue-100"
+                >
+                  <Printer size={13} /> Print Report
+                </button>
                 <div className="flex items-center gap-2">
                   <div className="flex flex-col">
                     <label className="text-[9px] font-bold uppercase text-slate-400 mb-0.5 tracking-wider">
@@ -1293,6 +1562,9 @@ export default function Accounting() {
                     <th className="px-5 py-3 text-[10px] font-bold text-slate-500 uppercase">
                       Status
                     </th>
+                    <th className="px-5 py-3 text-right text-[10px] font-bold text-slate-500 uppercase">
+                      Print
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1319,6 +1591,15 @@ export default function Accounting() {
                         <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold uppercase text-slate-600">
                           {inv.status}
                         </span>
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => printCreditSaleInvoice(inv, settings)}
+                          className="rounded-lg border border-blue-200 px-3 py-2 text-[10px] font-bold uppercase text-blue-600 hover:bg-blue-50"
+                        >
+                          <Printer size={12} className="inline" /> Print
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -1374,6 +1655,13 @@ export default function Accounting() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={printPurchaseOrdersReport}
+                  className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[10px] font-extrabold uppercase text-blue-700 hover:bg-blue-100"
+                >
+                  <Printer size={13} /> Print Report
+                </button>
                 <div className="flex items-center gap-2">
                   <div className="flex flex-col">
                     <label className="text-[9px] font-bold uppercase text-slate-400 mb-0.5 tracking-wider">
@@ -1446,6 +1734,9 @@ export default function Accounting() {
                     <th className="px-5 py-3 text-[10px] font-bold text-slate-500 uppercase">
                       Status
                     </th>
+                    <th className="px-5 py-3 text-right text-[10px] font-bold text-slate-500 uppercase">
+                      Print
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1475,6 +1766,15 @@ export default function Accounting() {
                           {po.status}
                         </span>
                       </td>
+                      <td className="px-5 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => printPurchaseOrder(po, settings)}
+                          className="rounded-lg border border-blue-200 px-3 py-2 text-[10px] font-bold uppercase text-blue-600 hover:bg-blue-50"
+                        >
+                          <Printer size={12} className="inline" /> Print
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1497,6 +1797,13 @@ export default function Accounting() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={printFinancialStatements}
+                className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[10px] font-extrabold uppercase text-blue-700 hover:bg-blue-100"
+              >
+                <Printer size={13} /> Print Report
+              </button>
               <div className="flex items-center gap-2">
                 <div className="flex flex-col">
                   <label className="text-[9px] font-bold uppercase text-slate-400 mb-0.5 tracking-wider">

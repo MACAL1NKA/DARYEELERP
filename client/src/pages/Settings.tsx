@@ -19,12 +19,27 @@ import {
   Trash2,
   UserCog,
   Hash,
+  Printer,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import { useAuth, useAuthFetch } from "../AuthContext";
 import { useSettings, MODULES } from "../SettingsContext";
 import type { AppSettings, PermissionMatrix } from "../SettingsContext";
 import API_BASE_URL from "../config";
 import { useToast } from "../components/ToastProvider";
+import {
+  DEFAULT_DOCUMENT_TEMPLATES,
+  DOCUMENT_TYPE_OPTIONS,
+  mergeDocumentTemplates,
+  renderPrintableDocumentHtml,
+} from "../printing";
+import type {
+  DocumentSectionTemplate,
+  DocumentTemplate,
+  PrintableDocumentData,
+  PrintableDocumentType,
+} from "../printing";
 
 // ─── Types ───────────────────────────────────────────────────────
 interface UserWithOverrides {
@@ -1769,9 +1784,557 @@ function SerialNumbersTab() {
 }
 
 // ─── Main Settings Page ───────────────────────────────────────────
+const SAMPLE_PRINT_DATA: Record<PrintableDocumentType, PrintableDocumentData> = {
+  cash_sale_invoice: {
+    type: "cash_sale_invoice",
+    title: "Cash Sales Invoice",
+    number: "CSH-202605-0042",
+    status: "paid",
+    date: "2026-05-17",
+    partyLabel: "Customer",
+    partyName: "Cash Customer",
+    departmentName: "Main Sales",
+    meta: [
+      { label: "Payment Method", value: "Cash" },
+      { label: "Payment Ref", value: "PAY-1009" },
+    ],
+    items: [
+      { description: "Brake Pad Set", quantity: 2, unitPrice: 28, amount: 56 },
+      { description: "Oil Filter", quantity: 1, unitPrice: 12, amount: 12 },
+    ],
+    summaryRows: [
+      { label: "Subtotal", value: "$68.00" },
+      { label: "Discount", value: "-$3.00", negative: true },
+      { label: "Total", value: "$65.00", emphasis: true },
+    ],
+  },
+  credit_sale_invoice: {
+    type: "credit_sale_invoice",
+    title: "Credit Sale Invoice",
+    number: "CRD-202605-0018",
+    status: "current",
+    date: "2026-05-17",
+    dueDate: "2026-06-16",
+    partyLabel: "Customer",
+    partyName: "Ahmed Mohamed",
+    departmentName: "Wholesale",
+    items: [
+      { description: "Shock Absorber", quantity: 4, unitPrice: 45, amount: 180 },
+      { description: "Air Filter", quantity: 3, unitPrice: 15, amount: 45 },
+    ],
+    summaryRows: [
+      { label: "Subtotal", value: "$225.00" },
+      { label: "Tax", value: "$11.25" },
+      { label: "Balance Due", value: "$236.25", emphasis: true },
+    ],
+  },
+  purchase_order: {
+    type: "purchase_order",
+    title: "Purchase Order",
+    number: "PO-2026-017",
+    status: "ordered",
+    date: "2026-05-17",
+    dueDate: "2026-05-25",
+    partyLabel: "Supplier",
+    partyName: "Hodan Auto Imports",
+    secondaryPartyLabel: "Target Location",
+    secondaryPartyName: "Main Store",
+    items: [
+      { description: "Ordered items", quantity: 35, note: "Mixed spare parts" },
+    ],
+    summaryRows: [
+      { label: "Total Items Ordered", value: "35", emphasis: true },
+    ],
+  },
+  report: {
+    type: "report",
+    title: "Financial Report",
+    number: "RPT-2026-05",
+    date: "2026-05-17",
+    meta: [
+      { label: "Period", value: "2026-05-01 to 2026-05-17" },
+      { label: "Prepared By", value: "Daryeel ERP" },
+    ],
+    reportGroups: [
+      {
+        title: "Profit or Loss",
+        rows: [
+          { label: "Net Revenue", value: "$12,400.00" },
+          { label: "Gross Profit", value: "$4,850.00" },
+          { label: "Net Profit", value: "$3,210.00", emphasis: true },
+        ],
+      },
+      {
+        title: "Cash Flow",
+        rows: [
+          { label: "Operating Cash Flow", value: "$2,950.00" },
+          { label: "Net Cash Flow", value: "$2,120.00", emphasis: true },
+        ],
+      },
+    ],
+  },
+};
+
+function DocumentsTab() {
+  const { settings, refresh } = useSettings();
+  const authFetch = useAuthFetch();
+  const toast = useToast();
+  const [activeType, setActiveType] =
+    useState<PrintableDocumentType>("cash_sale_invoice");
+  const [templates, setTemplates] = useState(() =>
+    mergeDocumentTemplates(settings.document_templates),
+  );
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setTemplates(mergeDocumentTemplates(settings.document_templates));
+  }, [settings.document_templates]);
+
+  const activeTemplate = templates[activeType];
+
+  const updateTemplate = (patch: Partial<DocumentTemplate>) => {
+    setTemplates((current) => ({
+      ...current,
+      [activeType]: { ...current[activeType], ...patch },
+    }));
+  };
+
+  const updateSection = (
+    index: number,
+    patch: Partial<DocumentSectionTemplate>,
+  ) => {
+    setTemplates((current) => {
+      const sections = [...current[activeType].sections];
+      sections[index] = { ...sections[index], ...patch };
+      return {
+        ...current,
+        [activeType]: { ...current[activeType], sections },
+      };
+    });
+  };
+
+  const moveSection = (index: number, direction: -1 | 1) => {
+    const nextIndex = index + direction;
+    if (nextIndex < 0 || nextIndex >= activeTemplate.sections.length) return;
+    setTemplates((current) => {
+      const sections = [...current[activeType].sections];
+      const [section] = sections.splice(index, 1);
+      sections.splice(nextIndex, 0, section);
+      return {
+        ...current,
+        [activeType]: { ...current[activeType], sections },
+      };
+    });
+  };
+
+  const addCustomSection = () => {
+    const section: DocumentSectionTemplate = {
+      id: `custom-${Date.now()}`,
+      label: "Custom Section",
+      visible: true,
+      kind: "custom",
+      content:
+        "Document {{document_number}} for {{party_name}}\nTotal: {{total}}",
+    };
+    updateTemplate({ sections: [...activeTemplate.sections, section] });
+  };
+
+  const removeSection = (index: number) => {
+    const section = activeTemplate.sections[index];
+    if (section.kind !== "custom") {
+      updateSection(index, { visible: false });
+      return;
+    }
+    updateTemplate({
+      sections: activeTemplate.sections.filter((_, i) => i !== index),
+    });
+  };
+
+  const resetActiveTemplate = () => {
+    setTemplates((current) => ({
+      ...current,
+      [activeType]: { ...DEFAULT_DOCUMENT_TEMPLATES[activeType] },
+    }));
+  };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/settings`, {
+        method: "PUT",
+        body: JSON.stringify({ document_templates: templates }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to save templates");
+      await refresh();
+      toast.success("Document print settings saved.");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save print settings.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const previewHtml = renderPrintableDocumentHtml(
+    activeType,
+    {
+      ...SAMPLE_PRINT_DATA[activeType],
+      title: activeTemplate.title || SAMPLE_PRINT_DATA[activeType].title,
+    },
+    { ...settings, document_templates: templates },
+  );
+
+  return (
+    <div className="grid gap-6 xl:grid-cols-[minmax(360px,520px)_1fr]">
+      <div className="space-y-5">
+        <div>
+          <h3 className="text-base font-extrabold text-slate-800">
+            Print Documents
+          </h3>
+          <p className="mt-1 text-xs text-slate-400">
+            Control printed invoices, purchase orders, and accounting reports.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+          {DOCUMENT_TYPE_OPTIONS.map((doc) => (
+            <button
+              key={doc.id}
+              onClick={() => setActiveType(doc.id)}
+              className={`rounded-lg px-3 py-2 text-left text-xs font-bold transition-colors ${
+                activeType === doc.id
+                  ? "bg-blue-600 text-white"
+                  : "text-slate-600 hover:bg-slate-50"
+              }`}
+              title={doc.description}
+            >
+              {doc.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="md:col-span-2">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Document Title
+              </label>
+              <input
+                value={activeTemplate.title}
+                onChange={(event) =>
+                  updateTemplate({ title: event.target.value })
+                }
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm font-bold outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Paper
+              </label>
+              <select
+                value={activeTemplate.paperSize}
+                onChange={(event) =>
+                  updateTemplate({
+                    paperSize:
+                      event.target.value as DocumentTemplate["paperSize"],
+                  })
+                }
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm font-bold outline-none focus:border-blue-500"
+              >
+                <option value="A4">A4</option>
+                <option value="Letter">Letter</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Orientation
+              </label>
+              <select
+                value={activeTemplate.orientation}
+                onChange={(event) =>
+                  updateTemplate({
+                    orientation:
+                      event.target.value as DocumentTemplate["orientation"],
+                  })
+                }
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm font-bold outline-none focus:border-blue-500"
+              >
+                <option value="portrait">Portrait</option>
+                <option value="landscape">Landscape</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Header Style
+              </label>
+              <select
+                value={activeTemplate.headerStyle}
+                onChange={(event) =>
+                  updateTemplate({
+                    headerStyle:
+                      event.target.value as DocumentTemplate["headerStyle"],
+                  })
+                }
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm font-bold outline-none focus:border-blue-500"
+              >
+                <option value="classic">Classic</option>
+                <option value="boxed">Boxed</option>
+                <option value="compact">Compact</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Font
+              </label>
+              <select
+                value={activeTemplate.fontFamily}
+                onChange={(event) =>
+                  updateTemplate({
+                    fontFamily:
+                      event.target.value as DocumentTemplate["fontFamily"],
+                  })
+                }
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm font-bold outline-none focus:border-blue-500"
+              >
+                <option value="Inter">Inter</option>
+                <option value="Arial">Arial</option>
+                <option value="Georgia">Georgia</option>
+                <option value="Courier">Courier</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Font Size
+              </label>
+              <input
+                type="number"
+                min={9}
+                max={16}
+                value={activeTemplate.fontSize}
+                onChange={(event) =>
+                  updateTemplate({ fontSize: Number(event.target.value) || 12 })
+                }
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm font-bold outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Margin (mm)
+              </label>
+              <input
+                type="number"
+                min={4}
+                max={30}
+                value={activeTemplate.marginMm}
+                onChange={(event) =>
+                  updateTemplate({ marginMm: Number(event.target.value) || 12 })
+                }
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm font-bold outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Accent Color
+              </label>
+              <div className="mt-1 flex h-10 overflow-hidden rounded-lg border border-slate-200">
+                <input
+                  type="color"
+                  value={activeTemplate.accentColor}
+                  onChange={(event) =>
+                    updateTemplate({ accentColor: event.target.value })
+                  }
+                  className="h-full w-12 cursor-pointer border-0 bg-white p-1"
+                />
+                <input
+                  value={activeTemplate.accentColor}
+                  onChange={(event) =>
+                    updateTemplate({ accentColor: event.target.value })
+                  }
+                  className="min-w-0 flex-1 px-3 font-mono text-xs font-bold outline-none"
+                />
+              </div>
+            </div>
+            <label className="flex h-10 items-center justify-between rounded-lg border border-slate-200 px-3 text-sm font-bold text-slate-600">
+              Show logo box
+              <input
+                type="checkbox"
+                checked={activeTemplate.showLogoBox}
+                onChange={(event) =>
+                  updateTemplate({ showLogoBox: event.target.checked })
+                }
+                className="h-4 w-4 rounded border-slate-300 text-blue-600"
+              />
+            </label>
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Watermark
+              </label>
+              <input
+                value={activeTemplate.watermark}
+                onChange={(event) =>
+                  updateTemplate({ watermark: event.target.value })
+                }
+                placeholder="PAID, DRAFT, COPY..."
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm font-bold uppercase outline-none focus:border-blue-500"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Footer Text
+              </label>
+              <textarea
+                value={activeTemplate.footerText}
+                onChange={(event) =>
+                  updateTemplate({ footerText: event.target.value })
+                }
+                rows={2}
+                className="mt-1 w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold outline-none focus:border-blue-500"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-extrabold text-slate-800">
+                Document Sections
+              </p>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Move, hide, add, or delete printed parts
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={addCustomSection}
+              className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700"
+            >
+              <Plus size={13} /> Add Section
+            </button>
+          </div>
+          <div className="space-y-3">
+            {activeTemplate.sections.map((section, index) => (
+              <div
+                key={section.id}
+                className={`rounded-lg border p-3 ${
+                  section.visible
+                    ? "border-slate-200 bg-white"
+                    : "border-slate-100 bg-slate-50 opacity-70"
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => moveSection(index, -1)}
+                    disabled={index === 0}
+                    title="Move up"
+                    className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
+                  >
+                    <ArrowUp size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveSection(index, 1)}
+                    disabled={index === activeTemplate.sections.length - 1}
+                    title="Move down"
+                    className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
+                  >
+                    <ArrowDown size={13} />
+                  </button>
+                  <label className="flex items-center gap-2 rounded-md border border-slate-200 px-2 py-1.5 text-[10px] font-bold uppercase text-slate-500">
+                    <input
+                      type="checkbox"
+                      checked={section.visible}
+                      onChange={(event) =>
+                        updateSection(index, { visible: event.target.checked })
+                      }
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                    />
+                    Show
+                  </label>
+                  <input
+                    value={section.label}
+                    onChange={(event) =>
+                      updateSection(index, { label: event.target.value })
+                    }
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 text-sm font-bold outline-none focus:border-blue-500"
+                  />
+                  <span className="rounded-full bg-slate-100 px-2 py-1 text-[9px] font-bold uppercase text-slate-500">
+                    {section.kind === "custom" ? "Custom" : "Built In"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeSection(index)}
+                    title={section.kind === "custom" ? "Delete" : "Hide"}
+                    className="rounded-md border border-red-200 p-1.5 text-red-500 hover:bg-red-50"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+                {section.kind === "custom" && (
+                  <textarea
+                    value={section.content || ""}
+                    onChange={(event) =>
+                      updateSection(index, { content: event.target.value })
+                    }
+                    rows={3}
+                    className="mt-3 w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold outline-none focus:border-blue-500"
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            onClick={save}
+            disabled={saving}
+            className="flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+          >
+            {saving ? (
+              <RefreshCw size={14} className="animate-spin" />
+            ) : (
+              <Save size={14} />
+            )}
+            Save Print Settings
+          </button>
+          <button
+            onClick={resetActiveTemplate}
+            className="flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-50"
+          >
+            <RotateCcw size={14} /> Reset This Document
+          </button>
+        </div>
+      </div>
+
+      <div className="min-w-0">
+        <div className="sticky top-20">
+          <div className="mb-3 flex items-center justify-between">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Live Print Preview
+            </p>
+            <span className="rounded-full bg-blue-50 px-3 py-1 text-[10px] font-bold uppercase text-blue-700">
+              {activeTemplate.paperSize} {activeTemplate.orientation}
+            </span>
+          </div>
+          <iframe
+            title="Document print preview"
+            srcDoc={previewHtml}
+            className="h-[760px] w-full rounded-xl border border-slate-200 bg-white shadow-sm"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 type Tab =
   | "company"
   | "appearance"
+  | "documents"
   | "accounts"
   | "serials"
   | "security"
@@ -1784,6 +2347,7 @@ export default function Settings() {
   const tabs = [
     { id: "company" as Tab, label: "Company Info", icon: Building2 },
     { id: "appearance" as Tab, label: "Appearance", icon: Palette },
+    { id: "documents" as Tab, label: "Documents", icon: Printer },
     { id: "accounts" as Tab, label: "Accounts", icon: BookOpen },
     { id: "serials" as Tab, label: "Serial Numbers", icon: Hash },
     { id: "security" as Tab, label: "Security", icon: Shield },
@@ -1821,6 +2385,7 @@ export default function Settings() {
 
       {activeTab === "company" && <CompanyTab />}
       {activeTab === "appearance" && <AppearanceTab />}
+      {activeTab === "documents" && <DocumentsTab />}
       {activeTab === "accounts" && <ChartOfAccountsTab />}
       {activeTab === "serials" && <SerialNumbersTab />}
       {activeTab === "security" && <SecurityTab />}

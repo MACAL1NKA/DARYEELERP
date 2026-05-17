@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import API_BASE_URL from "./config";
 import { useAuth, type DepartmentType } from "./AuthContext";
+import type { DocumentTemplates } from "./printing";
 
 // ─── Modules ──────────────────────────────────────────────────────
 export const MODULES = [
@@ -44,6 +45,7 @@ export interface AppSettings {
   accent_color: string;
   header_bg: string;
   internal_transfer_accounting_enabled: boolean;
+  document_templates: Partial<DocumentTemplates>;
 }
 
 export type PermissionMatrix = Record<string, Record<ModuleName, boolean>>;
@@ -172,6 +174,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   accent_color: "#2563eb",
   header_bg: "#ffffff",
   internal_transfer_accounting_enabled: true,
+  document_templates: {},
 };
 
 // ─── Context shape ─────────────────────────────────────────────────

@@ -15,10 +15,13 @@ import {
   Save,
   XCircle,
   RefreshCw,
+  Printer,
 } from "lucide-react";
 import API_BASE_URL from "./../config";
 import { useAuth, useAuthFetch } from "../AuthContext";
+import { useSettings } from "../SettingsContext";
 import { useToast } from "../components/ToastProvider";
+import { printCashSaleInvoice } from "../printing";
 import {
   DepartmentBadge,
   DepartmentFilter,
@@ -895,6 +898,7 @@ function DraftCashSalesPanel({
 }) {
   const authFetch = useAuthFetch();
   const { user } = useAuth();
+  const { settings } = useSettings();
   const toast = useToast();
   const [sales, setSales] = useState<CashSaleRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1095,6 +1099,12 @@ function DraftCashSalesPanel({
                   </td>
                   <td className="px-5 py-3" onClick={(event) => event.stopPropagation()}>
                     <div className="flex justify-end gap-2">
+                      <button
+                        onClick={() => printCashSaleInvoice(sale, settings)}
+                        className="rounded-lg border border-blue-200 px-3 py-2 text-[10px] font-bold uppercase text-blue-600 hover:bg-blue-50"
+                      >
+                        <Printer size={13} className="inline" /> Print
+                      </button>
                       {canApproveCash &&
                         ["draft", "unpaid"].includes(sale.status) && (
                           <button

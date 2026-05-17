@@ -19,10 +19,13 @@ import {
   RefreshCw,
   Banknote,
   Undo2,
+  Printer,
 } from "lucide-react";
 import API_BASE_URL from "./../config";
 import { useAuth, useAuthFetch } from "../AuthContext";
+import { useSettings } from "../SettingsContext";
 import { useToast } from "../components/ToastProvider";
+import { printCreditSaleInvoice } from "../printing";
 import {
   DepartmentBadge,
   DepartmentFilter,
@@ -1752,6 +1755,7 @@ function ReceivablesTab({
 }) {
   const authFetch = useAuthFetch();
   const toast = useToast();
+  const { settings } = useSettings();
   const today = new Date();
   const thisMonthYM = toYMD(today).slice(0, 7); // "YYYY-MM"
 
@@ -2112,6 +2116,16 @@ function ReceivablesTab({
                   + Pay
                 </button>
               )}
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  printCreditSaleInvoice(inv, settings);
+                }}
+                className="text-[10px] font-bold text-blue-600 hover:text-blue-800 border border-blue-200 hover:bg-blue-50 px-2 py-1.5 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Printer size={11} className="inline" /> Print
+              </button>
               {inv.status === "overdue" && (
                 <button
                   type="button"
@@ -3644,6 +3658,12 @@ export default function CreditSales() {
       label: "Returns",
       icon: Undo2,
       sub: "Credit notes",
+    },
+    {
+      id: "receivables",
+      label: "Receivables",
+      icon: CreditCard,
+      sub: "Invoices",
     },
   ];
 
