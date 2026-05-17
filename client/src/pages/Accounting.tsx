@@ -24,10 +24,13 @@ import {
   useDepartmentFilter,
 } from "../components/DepartmentFilter";
 import {
+  cashSaleToPrintable,
+  creditInvoiceToPrintable,
   printCashSaleInvoice,
   printCreditSaleInvoice,
   printPurchaseOrder,
   printReport,
+  purchaseOrderToPrintable,
 } from "../printing";
 
 // =====================
@@ -800,6 +803,9 @@ export default function Accounting() {
             })),
           },
         ],
+        linkedDocuments: filteredLedgerSales.map((sale) =>
+          cashSaleToPrintable(sale),
+        ),
       },
       settings,
     );
@@ -838,6 +844,9 @@ export default function Accounting() {
             })),
           },
         ],
+        linkedDocuments: filteredCreditInvoices.map((invoice) =>
+          creditInvoiceToPrintable(invoice),
+        ),
       },
       settings,
     );
@@ -879,6 +888,9 @@ export default function Accounting() {
             })),
           },
         ],
+        linkedDocuments: filteredPurchaseOrders.map((po) =>
+          purchaseOrderToPrintable(po),
+        ),
       },
       settings,
     );

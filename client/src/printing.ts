@@ -31,10 +31,12 @@ export type DocumentTemplates = Record<PrintableDocumentType, DocumentTemplate>;
 
 export interface PrintableItem {
   description: string;
+  partNumber?: number | string;
   quantity?: number | string;
   unitPrice?: number | string;
   amount?: number | string;
   note?: string;
+  narration?: string;
 }
 
 export interface PrintableSummaryRow {
@@ -71,6 +73,15 @@ export interface PrintableDocumentData {
   meta?: PrintableMetaRow[];
   notes?: string;
   reportGroups?: PrintableReportGroup[];
+  linkedDocuments?: PrintableDocumentData[];
+}
+
+export interface PrintOptions {
+  showPartNumber: boolean;
+  showNarration: boolean;
+  dateFrom: string;
+  dateTo: string;
+  printLinkedDocuments: boolean;
 }
 
 interface PrintSettings {
@@ -82,6 +93,14 @@ interface PrintSettings {
   accent_color?: string;
   document_templates?: Partial<DocumentTemplates>;
 }
+
+const DEFAULT_PRINT_OPTIONS: PrintOptions = {
+  showPartNumber: true,
+  showNarration: true,
+  dateFrom: "",
+  dateTo: "",
+  printLinkedDocuments: false,
+};
 
 export const DOCUMENT_TYPE_OPTIONS: {
   id: PrintableDocumentType;
@@ -226,6 +245,109 @@ function money(value: number | string | undefined | null) {
 
 function text(value: unknown) {
   return String(value ?? "");
+}
+
+function documentMatchesDateRange(
+  document: PrintableDocumentData,
+  options: PrintOptions,
+) {
+  const date = document.date?.slice(0, 10);
+  if (!date) return true;
+  if (options.dateFrom && date < options.dateFrom) return false;
+  if (options.dateTo && date > options.dateTo) return false;
+  return true;
+}
+
+function requestPrintOptions(document: PrintableDocumentData): Promise<PrintOptions | null> {
+  const linkedCount = document.linkedDocuments?.length || 0;
+
+  return new Promise((resolve) => {
+    const overlay = window.document.createElement("div");
+    overlay.style.cssText = `
+      position: fixed;
+      inset: 0;
+      z-index: 999999;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 23, 42, .55);
+      padding: 18px;
+      font-family: Inter, Arial, sans-serif;
+    `;
+    overlay.innerHTML = `
+      <form style="width:min(520px,100%);background:#fff;border-radius:16px;box-shadow:0 24px 80px rgba(15,23,42,.28);overflow:hidden;">
+        <div style="padding:18px 20px;border-bottom:1px solid #e2e8f0;background:#f8fafc;">
+          <p style="margin:0;color:#0f172a;font-size:18px;font-weight:900;">Print Options</p>
+          <p style="margin:4px 0 0;color:#64748b;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.6px;">${escapeHtml(document.title)}${document.number ? ` / ${escapeHtml(document.number)}` : ""}</p>
+        </div>
+        <div style="display:grid;gap:14px;padding:18px 20px;">
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:16px;border:1px solid #e2e8f0;border-radius:12px;padding:12px;">
+            <span>
+              <strong style="display:block;color:#0f172a;font-size:13px;">Show part number</strong>
+              <small style="display:block;color:#64748b;font-size:11px;margin-top:2px;">Print part id/number under each line item.</small>
+            </span>
+            <input name="showPartNumber" type="checkbox" checked style="width:18px;height:18px;" />
+          </label>
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:16px;border:1px solid #e2e8f0;border-radius:12px;padding:12px;">
+            <span>
+              <strong style="display:block;color:#0f172a;font-size:13px;">Show narration</strong>
+              <small style="display:block;color:#64748b;font-size:11px;margin-top:2px;">Print notes, narration, returned quantities, and footer notes.</small>
+            </span>
+            <input name="showNarration" type="checkbox" checked style="width:18px;height:18px;" />
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <label style="display:grid;gap:6px;color:#64748b;font-size:10px;font-weight:900;text-transform:uppercase;">
+              Date From
+              <input name="dateFrom" type="date" style="height:40px;border:1px solid #cbd5e1;border-radius:10px;padding:0 10px;font-weight:800;color:#0f172a;" />
+            </label>
+            <label style="display:grid;gap:6px;color:#64748b;font-size:10px;font-weight:900;text-transform:uppercase;">
+              Date To
+              <input name="dateTo" type="date" style="height:40px;border:1px solid #cbd5e1;border-radius:10px;padding:0 10px;font-weight:800;color:#0f172a;" />
+            </label>
+          </div>
+          ${
+            linkedCount
+              ? `<label style="display:flex;align-items:center;justify-content:space-between;gap:16px;border:1px solid #dbeafe;background:#eff6ff;border-radius:12px;padding:12px;">
+                  <span>
+                    <strong style="display:block;color:#1d4ed8;font-size:13px;">Print individual documents</strong>
+                    <small style="display:block;color:#3b82f6;font-size:11px;margin-top:2px;">Print ${linkedCount} linked invoice/document(s), each on a new page.</small>
+                  </span>
+                  <input name="printLinkedDocuments" type="checkbox" style="width:18px;height:18px;" />
+                </label>`
+              : ""
+          }
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;padding:14px 20px;border-top:1px solid #e2e8f0;background:#f8fafc;">
+          <button type="button" data-action="cancel" style="height:40px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#475569;font-weight:900;padding:0 16px;">Cancel</button>
+          <button type="submit" style="height:40px;border:none;border-radius:10px;background:#2563eb;color:#fff;font-weight:900;padding:0 18px;">Print</button>
+        </div>
+      </form>
+    `;
+
+    const close = (value: PrintOptions | null) => {
+      overlay.remove();
+      resolve(value);
+    };
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) close(null);
+    });
+    overlay
+      .querySelector("[data-action='cancel']")
+      ?.addEventListener("click", () => close(null));
+    overlay.querySelector("form")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const form = event.currentTarget as HTMLFormElement;
+      const data = new FormData(form);
+      close({
+        showPartNumber: data.get("showPartNumber") === "on",
+        showNarration: data.get("showNarration") === "on",
+        dateFrom: text(data.get("dateFrom")),
+        dateTo: text(data.get("dateTo")),
+        printLinkedDocuments: data.get("printLinkedDocuments") === "on",
+      });
+    });
+    window.document.body.appendChild(overlay);
+  });
 }
 
 function escapeHtml(value: unknown) {
@@ -420,7 +542,7 @@ function renderParties(document: PrintableDocumentData) {
   `;
 }
 
-function renderItems(document: PrintableDocumentData) {
+function renderItems(document: PrintableDocumentData, options: PrintOptions) {
   const items = document.items || [];
   if (!items.length) return "";
   return `
@@ -444,7 +566,16 @@ function renderItems(document: PrintableDocumentData) {
                   <td>${index + 1}</td>
                   <td>
                     <strong>${escapeHtml(item.description)}</strong>
-                    ${item.note ? `<small>${escapeHtml(item.note)}</small>` : ""}
+                    ${
+                      options.showPartNumber && item.partNumber
+                        ? `<small>Part No: ${escapeHtml(item.partNumber)}</small>`
+                        : ""
+                    }
+                    ${
+                      options.showNarration && (item.narration || item.note)
+                        ? `<small>${escapeHtml(item.narration || item.note)}</small>`
+                        : ""
+                    }
                   </td>
                   <td class="right">${escapeHtml(item.quantity ?? "")}</td>
                   <td class="right">${item.unitPrice === undefined ? "" : money(item.unitPrice)}</td>
@@ -480,7 +611,12 @@ function renderTotals(document: PrintableDocumentData) {
   `;
 }
 
-function renderNotes(document: PrintableDocumentData, template: DocumentTemplate) {
+function renderNotes(
+  document: PrintableDocumentData,
+  template: DocumentTemplate,
+  options: PrintOptions,
+) {
+  if (!options.showNarration) return "";
   const notes = document.notes || template.footerText;
   if (!notes) return "";
   return `
@@ -554,6 +690,7 @@ function renderSection(
   document: PrintableDocumentData,
   settings: PrintSettings,
   template: DocumentTemplate,
+  options: PrintOptions,
 ) {
   if (!section.visible) return "";
   if (section.kind === "custom") {
@@ -573,11 +710,11 @@ function renderSection(
     case "parties":
       return renderParties(document);
     case "items":
-      return renderItems(document);
+      return renderItems(document, options);
     case "totals":
       return renderTotals(document);
     case "notes":
-      return renderNotes(document, template);
+      return renderNotes(document, template, options);
     case "signatures":
       return renderSignatures();
     case "footer":
@@ -593,7 +730,9 @@ export function renderPrintableDocumentHtml(
   type: PrintableDocumentType,
   document: PrintableDocumentData,
   settings: PrintSettings,
+  printOptions: Partial<PrintOptions> = {},
 ) {
+  const options = { ...DEFAULT_PRINT_OPTIONS, ...printOptions };
   const templates = mergeDocumentTemplates(settings.document_templates);
   const template = {
     ...templates[type],
@@ -604,7 +743,9 @@ export function renderPrintableDocumentHtml(
       ? "Inter, Arial, sans-serif"
       : template.fontFamily;
   const body = template.sections
-    .map((section) => renderSection(section, document, settings, template))
+    .map((section) =>
+      renderSection(section, document, settings, template, options),
+    )
     .join("");
 
   return `<!doctype html>
@@ -857,22 +998,184 @@ export function renderPrintableDocumentHtml(
     </html>`;
 }
 
+function renderPrintableDocumentPackageHtml(
+  documents: PrintableDocumentData[],
+  settings: PrintSettings,
+  printOptions: Partial<PrintOptions> = {},
+) {
+  const first = documents[0];
+  if (!first) return "";
+  const options = { ...DEFAULT_PRINT_OPTIONS, ...printOptions };
+  const templates = mergeDocumentTemplates(settings.document_templates);
+  const template = {
+    ...templates[first.type],
+    accentColor:
+      templates[first.type].accentColor || settings.accent_color || "#2563eb",
+  };
+  const family =
+    template.fontFamily === "Inter"
+      ? "Inter, Arial, sans-serif"
+      : template.fontFamily;
+  const pages = documents
+    .map((document) => {
+      const documentTemplate = {
+        ...templates[document.type],
+        accentColor:
+          templates[document.type].accentColor ||
+          settings.accent_color ||
+          "#2563eb",
+      };
+      const body = documentTemplate.sections
+        .map((section) =>
+          renderSection(section, document, settings, documentTemplate, options),
+        )
+        .join("");
+      return `
+        <div class="print-page page-break">
+          ${documentTemplate.watermark ? `<div class="watermark">${escapeHtml(documentTemplate.watermark)}</div>` : ""}
+          ${body}
+        </div>
+      `;
+    })
+    .join("");
+
+  return `<!doctype html>
+    <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>${escapeHtml(first.title)}</title>
+        <style>
+          @page {
+            size: ${template.paperSize} ${template.orientation};
+            margin: ${template.marginMm}mm;
+          }
+          * { box-sizing: border-box; }
+          body {
+            margin: 0;
+            color: #0f172a;
+            font-family: ${family};
+            font-size: ${template.fontSize}px;
+            background: #fff;
+          }
+          .print-page { position: relative; min-height: 100vh; }
+          .page-break { break-after: page; page-break-after: always; }
+          .page-break:last-child { break-after: auto; page-break-after: auto; }
+          .watermark {
+            position: fixed;
+            top: 42%;
+            left: 50%;
+            transform: translate(-50%, -50%) rotate(-24deg);
+            font-size: 72px;
+            font-weight: 900;
+            color: rgba(15, 23, 42, .055);
+            letter-spacing: 8px;
+            text-transform: uppercase;
+            pointer-events: none;
+            white-space: nowrap;
+          }
+          section { margin-bottom: 18px; break-inside: avoid; }
+          .header {
+            display: flex;
+            justify-content: space-between;
+            gap: 28px;
+            border-bottom: 3px solid ${template.accentColor};
+            padding-bottom: 18px;
+          }
+          .header.boxed {
+            border: 1px solid #dbe3ef;
+            border-top: 6px solid ${template.accentColor};
+            padding: 18px;
+          }
+          .header.compact { align-items: center; padding-bottom: 10px; }
+          .company-side { display: flex; gap: 14px; align-items: flex-start; min-width: 0; }
+          .logo-box {
+            width: 52px; height: 52px; border-radius: 10px;
+            background: ${template.accentColor}; color: #fff;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 24px; font-weight: 900; flex: 0 0 auto;
+          }
+          h1, h2, h3, p { margin: 0; }
+          h1 { font-size: 22px; font-weight: 900; letter-spacing: 0; }
+          h2 { font-size: 24px; font-weight: 900; color: ${template.accentColor}; text-align: right; letter-spacing: 0; }
+          .document-side { text-align: right; }
+          .company-side p, .muted, small { color: #64748b; display: block; margin-top: 3px; }
+          .doc-number { margin-top: 6px; font-family: "Courier New", monospace; font-weight: 800; }
+          .status {
+            display: inline-block; margin-top: 8px; padding: 4px 10px;
+            border-radius: 999px; background: #f1f5f9; color: #334155;
+            font-size: 10px; font-weight: 900; text-transform: uppercase;
+          }
+          .section-title {
+            margin-bottom: 8px; color: ${template.accentColor}; font-size: 10px;
+            font-weight: 900; text-transform: uppercase; letter-spacing: 1px;
+          }
+          .meta-grid { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid #e2e8f0; }
+          .meta-cell { padding: 10px 12px; border-right: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; min-height: 56px; }
+          .meta-cell span, .party-box span { display: block; color: #64748b; font-size: 9px; font-weight: 900; text-transform: uppercase; margin-bottom: 4px; }
+          .meta-cell strong, .party-box strong { font-weight: 900; word-break: break-word; }
+          .party-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+          .party-box { border: 1px solid #e2e8f0; padding: 12px; min-height: 64px; }
+          table { width: 100%; border-collapse: collapse; border: 1px solid #e2e8f0; }
+          th { background: #f8fafc; color: #475569; font-size: 10px; text-transform: uppercase; letter-spacing: .4px; text-align: left; }
+          th, td { padding: 9px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+          .right { text-align: right; }
+          .totals-section { display: flex; justify-content: flex-end; }
+          .totals-box { width: min(360px, 100%); border: 1px solid #e2e8f0; }
+          .total-row, .report-row { display: flex; justify-content: space-between; gap: 18px; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+          .total-row.emphasis, .report-row.emphasis { background: #f8fafc; font-size: 1.08em; font-weight: 900; color: ${template.accentColor}; }
+          .negative strong { color: #dc2626; }
+          .notes, .custom-section { min-height: 48px; border: 1px solid #e2e8f0; padding: 12px; color: #334155; white-space: pre-line; }
+          .signature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 34px; }
+          .signature-grid div { border-top: 1px solid #94a3b8; padding-top: 8px; color: #64748b; font-size: 10px; font-weight: 900; text-transform: uppercase; }
+          .report-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+          .report-group { border: 1px solid #e2e8f0; break-inside: avoid; }
+          .report-group h3 { padding: 10px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 12px; font-weight: 900; }
+          footer { margin-top: 26px; padding-top: 10px; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 10px; text-align: center; }
+          @media print { .print-page { min-height: auto; } }
+        </style>
+      </head>
+      <body>${pages}</body>
+    </html>`;
+}
+
 export function printDocument(
   type: PrintableDocumentType,
   document: PrintableDocumentData,
   settings: PrintSettings,
 ) {
-  const html = renderPrintableDocumentHtml(type, document, settings);
-  const popup = window.open("", "_blank", "width=980,height=1000");
-  if (!popup) {
-    window.alert("Allow popups to print this document.");
-    return;
-  }
-  popup.document.open();
-  popup.document.write(html);
-  popup.document.close();
-  popup.focus();
-  window.setTimeout(() => popup.print(), 250);
+  void (async () => {
+    const options = await requestPrintOptions(document);
+    if (!options) return;
+
+    let html = "";
+    if (options.printLinkedDocuments && document.linkedDocuments?.length) {
+      const linked = document.linkedDocuments.filter((linkedDocument) =>
+        documentMatchesDateRange(linkedDocument, options),
+      );
+      if (!linked.length) {
+        window.alert("No linked documents match the selected date range.");
+        return;
+      }
+      html = renderPrintableDocumentPackageHtml(linked, settings, options);
+    } else {
+      if (!documentMatchesDateRange(document, options)) {
+        window.alert("This document is outside the selected date range.");
+        return;
+      }
+      html = renderPrintableDocumentHtml(type, document, settings, options);
+    }
+
+    const popup = window.open("", "_blank", "width=980,height=1000");
+    if (!popup) {
+      window.alert("Allow popups to print this document.");
+      return;
+    }
+    popup.document.open();
+    popup.document.write(html);
+    popup.document.close();
+    popup.focus();
+    window.setTimeout(() => popup.print(), 250);
+  })();
 }
 
 export function cashSaleToPrintable(sale: any): PrintableDocumentData {
@@ -916,10 +1219,11 @@ export function cashSaleToPrintable(sale: any): PrintableDocumentData {
     ].filter(Boolean) as PrintableMetaRow[],
     items: items.map((item: any) => ({
       description: item.part_name,
+      partNumber: item.part_number || item.part_id,
       quantity: item.quantity,
       unitPrice: item.unit_price,
       amount: item.subtotal ?? Number(item.quantity || 0) * Number(item.unit_price || 0),
-      note:
+      narration:
         Number(item.returned_quantity || 0) > 0
           ? `Returned: ${item.returned_quantity}`
           : "",
@@ -955,10 +1259,11 @@ export function creditInvoiceToPrintable(invoice: any): PrintableDocumentData {
     departmentName: invoice.department_name || "",
     items: (invoice.items || []).map((item: any) => ({
       description: item.part_name,
+      partNumber: item.part_number || item.part_id,
       quantity: item.quantity,
       unitPrice: item.unit_price,
       amount: item.subtotal,
-      note:
+      narration:
         Number(item.returned_quantity || 0) > 0
           ? `Returned: ${item.returned_quantity}`
           : "",
@@ -990,8 +1295,9 @@ export function purchaseOrderToPrintable(order: any): PrintableDocumentData {
         : null,
     ].filter(Boolean) as PrintableMetaRow[],
     items: order.items?.length
-      ? order.items.map((item: any) => ({
+        ? order.items.map((item: any) => ({
           description: item.part_name,
+          partNumber: item.part_number || item.part_id,
           quantity: item.quantity,
           unitPrice: item.unit_cost,
           amount: item.subtotal,

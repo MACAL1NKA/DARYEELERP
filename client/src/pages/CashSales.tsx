@@ -221,9 +221,9 @@ export default function CashSales() {
   const [serialEditable, setSerialEditable] = useState(false);
   const [serialMode, setSerialMode] = useState<"auto" | "book">("auto");
   const [serialDepartment, setSerialDepartment] = useState("");
-  const [activeView, setActiveView] = useState<"new" | "drafts" | "returns">(
-    "new",
-  );
+  const [activeView, setActiveView] = useState<
+    "new" | "sales" | "drafts" | "returns"
+  >("new");
   const [refreshKey, setRefreshKey] = useState(0);
   const [savingMode, setSavingMode] = useState<"sale" | "draft" | null>(null);
   const savingRef = useRef(false);
@@ -477,6 +477,7 @@ export default function CashSales() {
         <div className="flex w-fit gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm">
           {[
             { id: "new", label: "New Sale", icon: ShoppingCart },
+            { id: "sales", label: "Cash Sales", icon: CheckCircle },
             { id: "drafts", label: "Drafts", icon: FileText },
             { id: "returns", label: "Returns", icon: RotateCcw },
           ].map((tab) => {
@@ -865,6 +866,14 @@ export default function CashSales() {
         </>
       )}
 
+      {activeView === "sales" && (
+        <SessionCashSalesPanel
+          refreshKey={refreshKey}
+          departmentId={departmentFilter.queryValue}
+          showDepartment={isManagement}
+        />
+      )}
+
       {activeView === "drafts" && (
         <DraftCashSalesPanel
           refreshKey={refreshKey}
@@ -1168,6 +1177,217 @@ function DraftCashSalesPanel({
           </table>
         )}
       </div>
+    </div>
+  );
+}
+
+function SessionCashSalesPanel({
+  refreshKey,
+  departmentId,
+  showDepartment,
+}: {
+  refreshKey: number;
+  departmentId: string;
+  showDepartment: boolean;
+}) {
+  const authFetch = useAuthFetch();
+  const { settings } = useSettings();
+  const [sales, setSales] = useState<CashSaleRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [search, setSearch] = useState("");
+  const sessionDate = toYMD(new Date());
+
+  const load = () => {
+    setLoading(true);
+    const params = new URLSearchParams({
+      status: "paid",
+      from: sessionDate,
+      to: sessionDate,
+    });
+    if (departmentId) params.set("department_id", departmentId);
+    authFetch(`${API_BASE_URL}/api/cash-sales?${params.toString()}`)
+      .then((r) => r.json())
+      .then((rows) => setSales(Array.isArray(rows) ? rows : []))
+      .catch(() => setSales([]))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    load();
+  }, [refreshKey, departmentId]);
+
+  const visibleSales = sales.filter((sale) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      sale.serial_no?.toLowerCase().includes(q) ||
+      sale.customer_name?.toLowerCase().includes(q) ||
+      sale.payment_method_name?.toLowerCase().includes(q)
+    );
+  });
+  const total = visibleSales.reduce(
+    (sum, sale) => sum + Number(sale.net_total ?? sale.final_total ?? 0),
+    0,
+  );
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 bg-slate-50 px-5 py-4">
+        <div>
+          <p className="text-sm font-extrabold text-slate-900">
+            Session Cash Sales
+          </p>
+          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+            Paid cash sales for {sessionDate}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="rounded-xl bg-white px-4 py-2 text-right ring-1 ring-slate-200">
+            <p className="text-[10px] font-bold uppercase text-slate-400">
+              Sales
+            </p>
+            <p className="font-mono text-sm font-extrabold text-slate-900">
+              {visibleSales.length}
+            </p>
+          </div>
+          <div className="rounded-xl bg-white px-4 py-2 text-right ring-1 ring-slate-200">
+            <p className="text-[10px] font-bold uppercase text-slate-400">
+              Total
+            </p>
+            <p className="font-mono text-sm font-extrabold text-blue-600">
+              ${fmt(total)}
+            </p>
+          </div>
+          <div className="relative">
+            <Search
+              size={15}
+              className="absolute left-3 top-3 text-slate-400"
+            />
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search sale..."
+              className="h-10 w-64 rounded-lg border border-slate-200 pl-9 pr-3 text-sm font-semibold outline-none focus:border-blue-500"
+            />
+          </div>
+        </div>
+      </div>
+      {loading ? (
+        <div className="flex justify-center py-16">
+          <RefreshCw className="animate-spin text-blue-600" />
+        </div>
+      ) : visibleSales.length === 0 ? (
+        <div className="py-16 text-center text-sm font-bold text-slate-400">
+          No paid cash sales found in this session.
+        </div>
+      ) : (
+        <div className="overflow-auto">
+          <table className="w-full min-w-[860px] text-left">
+            <thead className="border-b border-slate-200 bg-white">
+              <tr>
+                <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                  Invoice
+                </th>
+                <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                  Customer
+                </th>
+                {showDepartment && (
+                  <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                    Department
+                  </th>
+                )}
+                <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">
+                  Payment
+                </th>
+                <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                  Total
+                </th>
+                <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                  Print
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {visibleSales.map((sale) => {
+                const expanded = expandedId === sale.id;
+                return (
+                  <React.Fragment key={sale.id}>
+                    <tr
+                      onClick={() => setExpandedId(expanded ? null : sale.id)}
+                      className={`cursor-pointer hover:bg-blue-50/30 ${
+                        expanded ? "bg-blue-50/20" : ""
+                      }`}
+                    >
+                      <td className="px-5 py-3">
+                        <div className="flex items-start gap-2">
+                          <ChevronRight
+                            size={14}
+                            className={`mt-0.5 text-slate-400 transition-transform ${
+                              expanded ? "rotate-90 text-blue-500" : ""
+                            }`}
+                          />
+                          <div>
+                            <p className="font-mono text-xs font-extrabold text-blue-600">
+                              {sale.serial_no}
+                            </p>
+                            <p className="text-[10px] font-bold uppercase text-slate-400">
+                              {sale.sale_date?.slice(0, 10)}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-5 py-3 text-xs font-bold capitalize text-slate-600">
+                        {sale.customer_name}
+                      </td>
+                      {showDepartment && (
+                        <td className="px-5 py-3">
+                          <DepartmentBadge
+                            name={sale.department_name}
+                            type={sale.department_type}
+                            compact
+                          />
+                        </td>
+                      )}
+                      <td className="px-5 py-3 text-xs font-semibold text-slate-500">
+                        {sale.payment_method_name ||
+                          sale.payment_method ||
+                          "Cash"}
+                      </td>
+                      <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-slate-800">
+                        ${fmt(sale.net_total ?? sale.final_total)}
+                      </td>
+                      <td
+                        className="px-5 py-3 text-right"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => printCashSaleInvoice(sale, settings)}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-200 px-2.5 text-[10px] font-extrabold uppercase text-blue-600 hover:bg-blue-50"
+                        >
+                          <Printer size={12} />
+                          Print
+                        </button>
+                      </td>
+                    </tr>
+                    {expanded && (
+                      <tr>
+                        <td
+                          colSpan={showDepartment ? 6 : 5}
+                          className="bg-slate-50"
+                        >
+                          <CashSaleDetails sale={sale} />
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

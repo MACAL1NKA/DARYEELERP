@@ -27,7 +27,11 @@ import {
   DepartmentFilter,
   useDepartmentFilter,
 } from "../components/DepartmentFilter";
-import { printCreditSaleInvoice, printReport } from "../printing";
+import {
+  creditInvoiceToPrintable,
+  printCreditSaleInvoice,
+  printReport,
+} from "../printing";
 import { useSettings } from "../SettingsContext";
 
 type Tab = "ar" | "aging" | "vendors" | "cash" | "controls";
@@ -124,6 +128,17 @@ interface InternalTransferLedger {
   accounting_posted_at?: string | null;
   created_at: string;
   confirmed_at?: string | null;
+}
+
+interface InternalVendorLedger {
+  key: string;
+  name: string;
+  from_department_id?: number | null;
+  from_department_type?: string | null;
+  receivingDepartments: string[];
+  transfers: InternalTransferLedger[];
+  total: number;
+  latestDate: string;
 }
 
 interface Customer {
@@ -531,8 +546,8 @@ export default function Ledgers() {
     number | null
   >(null);
   const [expandedVendorId, setExpandedVendorId] = useState<number | null>(null);
-  const [expandedInternalPayableId, setExpandedInternalPayableId] = useState<
-    number | null
+  const [expandedInternalVendorKey, setExpandedInternalVendorKey] = useState<
+    string | null
   >(null);
   const [cashFrom, setCashFrom] = useState("");
   const [cashTo, setCashTo] = useState("");
@@ -678,6 +693,47 @@ export default function Ledgers() {
       ),
     [accountingTransfers, activeDepartmentId],
   );
+  const internalVendorLedgers = useMemo(() => {
+    const map = new Map<string, InternalVendorLedger>();
+
+    internalPayableTransfers.forEach((transfer) => {
+      const key =
+        transfer.from_department_id !== undefined &&
+        transfer.from_department_id !== null
+          ? `department-${transfer.from_department_id}`
+          : `name-${transfer.from_department || "internal-vendor"}`;
+      const current =
+        map.get(key) ||
+        ({
+          key,
+          name: transfer.from_department || "Internal Vendor",
+          from_department_id: transfer.from_department_id,
+          from_department_type: transfer.from_department_type,
+          receivingDepartments: [],
+          transfers: [],
+          total: 0,
+          latestDate: "",
+        } as InternalVendorLedger);
+      const receiving = transfer.to_department || "Receiving department";
+      if (!current.receivingDepartments.includes(receiving)) {
+        current.receivingDepartments.push(receiving);
+      }
+      const date = (transfer.confirmed_at || transfer.created_at || "").slice(0, 10);
+      current.latestDate =
+        !current.latestDate || date > current.latestDate ? date : current.latestDate;
+      current.total += Number(transfer.amount || 0);
+      current.transfers = [...current.transfers, transfer].sort((a, b) =>
+        (b.confirmed_at || b.created_at || "").localeCompare(
+          a.confirmed_at || a.created_at || "",
+        ),
+      );
+      map.set(key, current);
+    });
+
+    return Array.from(map.values()).sort(
+      (a, b) => b.total - a.total || a.name.localeCompare(b.name),
+    );
+  }, [internalPayableTransfers]);
 
   const customerLedgers = useMemo(() => {
     const map = new Map<number, CustomerLedger>();
@@ -968,6 +1024,9 @@ export default function Ledgers() {
           },
         ],
         notes: `Printed from AR Ledger for ${periodLabel}.`,
+        linkedDocuments: isInternalLedger
+          ? []
+          : ledgerInvoices.map((invoice) => creditInvoiceToPrintable(invoice)),
       },
       settings,
     );
@@ -1140,6 +1199,54 @@ export default function Ledgers() {
             },
           ],
           notes: "Internal department transfer recognized as vendor payable.",
+        },
+        settings,
+      );
+    },
+    [settings],
+  );
+
+  const printInternalVendorLedger = useCallback(
+    (ledger: InternalVendorLedger) => {
+      printReport(
+        {
+          title: "Internal Vendor Ledger",
+          number: `INT-VEN-${ledger.key}-${todayYmd()}`,
+          date: todayYmd(),
+          partyLabel: "Internal Vendor",
+          partyName: ledger.name,
+          secondaryPartyLabel: "Receiving Departments",
+          secondaryPartyName: ledger.receivingDepartments.join(", "),
+          status: `${ledger.transfers.length} transfers`,
+          meta: [
+            { label: "Transfers", value: String(ledger.transfers.length) },
+            { label: "Latest Transfer", value: ledger.latestDate || "-" },
+            { label: "Total Payable", value: `$${fmt(ledger.total)}` },
+          ],
+          reportGroups: [
+            {
+              title: "Ledger Summary",
+              rows: [
+                { label: "Internal Vendor", value: ledger.name },
+                {
+                  label: "Receiving Departments",
+                  value: ledger.receivingDepartments.join(", ") || "-",
+                },
+                { label: "Transfer Count", value: String(ledger.transfers.length) },
+                { label: "Total Payable", value: `$${fmt(ledger.total)}`, emphasis: true },
+              ],
+            },
+            {
+              title: "Transfers",
+              rows: ledger.transfers.length
+                ? ledger.transfers.map((transfer) => ({
+                    label: `${transfer.reference} · ${(transfer.confirmed_at || transfer.created_at || "").slice(0, 10)}`,
+                    value: `${transfer.part_name || "Inventory transfer"} · $${fmt(transfer.amount)}`,
+                  }))
+                : [{ label: "No transfers found", value: "$0.00" }],
+            },
+          ],
+          notes: "Internal department transfers grouped as vendor payable ledger.",
         },
         settings,
       );
@@ -2609,26 +2716,26 @@ export default function Ledgers() {
               )}
 
               <div className="mb-5 overflow-auto rounded-xl border border-emerald-100 bg-emerald-50/30">
-                <table className="w-full min-w-[760px] text-left">
+                <table className="w-full min-w-[860px] text-left">
                   <thead className="border-b border-emerald-100 bg-white/70">
                     <tr>
                       <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-emerald-700">Internal Vendor</th>
-                      <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-emerald-700">Inventory</th>
-                      <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-emerald-700">Department</th>
-                      <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-emerald-700">Amount</th>
-                      <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-emerald-700">Status</th>
+                      <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-emerald-700">Transfers</th>
+                      <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-emerald-700">Receiving Departments</th>
+                      <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-emerald-700">Latest</th>
+                      <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-emerald-700">Payable</th>
                       <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-emerald-700">Print</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-emerald-100 bg-white">
-                    {internalPayableTransfers.map((transfer) => {
-                      const expanded = expandedInternalPayableId === transfer.id;
+                    {internalVendorLedgers.map((ledger) => {
+                      const expanded = expandedInternalVendorKey === ledger.key;
                       return (
-                        <Fragment key={transfer.id}>
+                        <Fragment key={ledger.key}>
                           <tr
                             onClick={() =>
-                              setExpandedInternalPayableId(
-                                expanded ? null : transfer.id,
+                              setExpandedInternalVendorKey(
+                                expanded ? null : ledger.key,
                               )
                             }
                             className={`cursor-pointer hover:bg-emerald-50/40 ${
@@ -2645,30 +2752,27 @@ export default function Ledgers() {
                                 />
                                 <div>
                                   <p className="text-sm font-extrabold text-slate-900">
-                                    {transfer.from_department || "Store Department"}
+                                    {ledger.name}
                                   </p>
                                   <p className="text-[11px] font-bold text-slate-400">
-                                    {transfer.reference}
+                                    Internal payable ledger
                                   </p>
                                 </div>
                               </div>
                             </td>
                             <td className="px-5 py-3 text-xs font-semibold text-slate-600">
-                              <p>{transfer.part_name || "Inventory transfer"}</p>
-                              <p className="font-mono text-slate-400">
-                                {Number(transfer.quantity).toFixed(2)} @ ${fmt(Number(transfer.unit_cost))}
-                              </p>
+                              <span className="rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-extrabold uppercase text-emerald-700 ring-1 ring-emerald-100">
+                                {ledger.transfers.length} transfers
+                              </span>
                             </td>
                             <td className="px-5 py-3 text-xs font-bold text-slate-600">
-                              {transfer.to_department || "Receiving department"}
+                              {ledger.receivingDepartments.join(", ") || "Receiving department"}
+                            </td>
+                            <td className="px-5 py-3 text-right font-mono text-sm font-bold text-slate-600">
+                              {ledger.latestDate || "-"}
                             </td>
                             <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-emerald-700">
-                              ${fmt(Number(transfer.amount))}
-                            </td>
-                            <td className="px-5 py-3 text-right">
-                              <span className="rounded-full bg-emerald-100 px-3 py-1.5 text-[10px] font-extrabold uppercase text-emerald-700">
-                                {transfer.status}
-                              </span>
+                              ${fmt(ledger.total)}
                             </td>
                             <td
                               className="px-5 py-3 text-right"
@@ -2676,57 +2780,128 @@ export default function Ledgers() {
                             >
                               <button
                                 type="button"
-                                onClick={() => printInternalPayableTransfer(transfer)}
+                                onClick={() => printInternalVendorLedger(ledger)}
                                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 px-2.5 text-[10px] font-extrabold uppercase text-emerald-700 hover:bg-emerald-50"
                               >
                                 <Printer size={12} />
-                                Print
+                                Print Ledger
                               </button>
                             </td>
                           </tr>
                           {expanded && (
                             <tr>
                               <td colSpan={6} className="bg-emerald-50/30 px-6 py-4">
-                                <div className="grid gap-3 text-xs md:grid-cols-5">
-                                  <div>
-                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
-                                      Reference
-                                    </p>
-                                    <p className="font-mono font-extrabold text-slate-800">
-                                      {transfer.reference}
-                                    </p>
+                                <div className="space-y-4">
+                                  <div className="grid gap-3 text-xs md:grid-cols-4">
+                                    <div className="rounded-xl border border-emerald-100 bg-white p-4">
+                                      <p className="text-[10px] font-bold uppercase text-emerald-700">
+                                        Internal Vendor
+                                      </p>
+                                      <p className="font-extrabold text-slate-800">
+                                        {ledger.name}
+                                      </p>
+                                    </div>
+                                    <div className="rounded-xl border border-emerald-100 bg-white p-4">
+                                      <p className="text-[10px] font-bold uppercase text-emerald-700">
+                                        Transfers
+                                      </p>
+                                      <p className="font-mono text-lg font-extrabold text-slate-800">
+                                        {ledger.transfers.length}
+                                      </p>
+                                    </div>
+                                    <div className="rounded-xl border border-emerald-100 bg-white p-4">
+                                      <p className="text-[10px] font-bold uppercase text-emerald-700">
+                                        Latest
+                                      </p>
+                                      <p className="font-mono font-extrabold text-slate-800">
+                                        {ledger.latestDate || "-"}
+                                      </p>
+                                    </div>
+                                    <div className="rounded-xl border border-emerald-100 bg-white p-4">
+                                      <p className="text-[10px] font-bold uppercase text-emerald-700">
+                                        Total Payable
+                                      </p>
+                                      <p className="font-mono text-lg font-extrabold text-emerald-700">
+                                        ${fmt(ledger.total)}
+                                      </p>
+                                    </div>
                                   </div>
-                                  <div>
-                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
-                                      From
-                                    </p>
-                                    <p className="font-extrabold text-slate-800">
-                                      {transfer.from_department || "Sender"}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
-                                      To
-                                    </p>
-                                    <p className="font-extrabold text-slate-800">
-                                      {transfer.to_department || "Receiver"}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
-                                      Confirmed
-                                    </p>
-                                    <p className="font-mono font-extrabold text-slate-800">
-                                      {(transfer.confirmed_at || transfer.created_at || "").slice(0, 10) || "-"}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
-                                      Amount
-                                    </p>
-                                    <p className="font-mono font-extrabold text-emerald-700">
-                                      ${fmt(transfer.amount)}
-                                    </p>
+                                  <div className="overflow-hidden rounded-xl border border-emerald-100 bg-white">
+                                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 px-4 py-3">
+                                      <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                                        Transfers from {ledger.name}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        onClick={() => printInternalVendorLedger(ledger)}
+                                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[10px] font-extrabold uppercase text-white hover:bg-emerald-700"
+                                      >
+                                        <Printer size={12} />
+                                        Print Ledger
+                                      </button>
+                                    </div>
+                                    <table className="w-full min-w-[760px] text-left text-xs">
+                                      <thead className="bg-emerald-50/60">
+                                        <tr>
+                                          <th className="px-4 py-2 text-[10px] font-extrabold uppercase text-emerald-700">
+                                            Reference
+                                          </th>
+                                          <th className="px-4 py-2 text-[10px] font-extrabold uppercase text-emerald-700">
+                                            Inventory
+                                          </th>
+                                          <th className="px-4 py-2 text-[10px] font-extrabold uppercase text-emerald-700">
+                                            Receiving Department
+                                          </th>
+                                          <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-emerald-700">
+                                            Qty / Unit
+                                          </th>
+                                          <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-emerald-700">
+                                            Amount
+                                          </th>
+                                          <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-emerald-700">
+                                            Print
+                                          </th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-emerald-100">
+                                        {ledger.transfers.map((transfer) => (
+                                          <tr key={transfer.id}>
+                                            <td className="px-4 py-2">
+                                              <p className="font-mono font-extrabold text-slate-800">
+                                                {transfer.reference}
+                                              </p>
+                                              <p className="text-[10px] font-bold text-slate-400">
+                                                {(transfer.confirmed_at || transfer.created_at || "").slice(0, 10) || "-"}
+                                              </p>
+                                            </td>
+                                            <td className="px-4 py-2 font-bold text-slate-600">
+                                              {transfer.part_name || "Inventory transfer"}
+                                            </td>
+                                            <td className="px-4 py-2 font-bold text-slate-600">
+                                              {transfer.to_department || "Receiving department"}
+                                            </td>
+                                            <td className="px-4 py-2 text-right font-mono font-bold text-slate-600">
+                                              {Number(transfer.quantity).toFixed(2)} @ ${fmt(transfer.unit_cost)}
+                                            </td>
+                                            <td className="px-4 py-2 text-right font-mono font-extrabold text-emerald-700">
+                                              ${fmt(transfer.amount)}
+                                            </td>
+                                            <td className="px-4 py-2 text-right">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  printInternalPayableTransfer(transfer)
+                                                }
+                                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 px-2.5 text-[10px] font-extrabold uppercase text-emerald-700 hover:bg-emerald-50"
+                                              >
+                                                <Printer size={12} />
+                                                Print
+                                              </button>
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
                                   </div>
                                 </div>
                               </td>
@@ -2735,7 +2910,7 @@ export default function Ledgers() {
                         </Fragment>
                       );
                     })}
-                    {internalPayableTransfers.length === 0 && (
+                    {internalVendorLedgers.length === 0 && (
                       <tr>
                         <td colSpan={6} className="px-5 py-8 text-center text-xs font-bold text-slate-400">
                           No internal department transfer ledger entries yet.
