@@ -11,6 +11,7 @@ import {
   FileText,
   Landmark,
   Plus,
+  Printer,
   RefreshCw,
   Save,
   Search,
@@ -26,8 +27,11 @@ import {
   DepartmentFilter,
   useDepartmentFilter,
 } from "../components/DepartmentFilter";
+import { printCreditSaleInvoice, printReport } from "../printing";
+import { useSettings } from "../SettingsContext";
 
 type Tab = "ar" | "aging" | "vendors" | "cash" | "controls";
+type PeriodMode = "all" | "month" | "months" | "dates" | "year";
 
 interface CreditInvoice {
   id: number;
@@ -36,14 +40,31 @@ interface CreditInvoice {
   customer_name: string;
   invoice_date: string;
   due_date: string;
+  subtotal?: number;
+  discount_amount?: number;
+  tax_amount?: number;
   total_amount: number;
   returned_amount?: number;
   amount_paid: number;
   balance_due: number;
   status: string;
+  notes?: string | null;
   department_id?: number | null;
   department_name?: string | null;
   department_type?: string | null;
+  items?: CreditInvoiceItem[];
+}
+
+interface CreditInvoiceItem {
+  id?: number;
+  part_id?: number;
+  part_name?: string;
+  quantity: number | string;
+  returned_quantity?: number | string;
+  returnable_quantity?: number | string;
+  unit_price: number | string;
+  cost_price?: number | string;
+  subtotal: number | string;
 }
 
 interface Supplier {
@@ -55,6 +76,34 @@ interface Supplier {
   contact_person?: string;
   notes?: string;
   is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface PurchaseItem {
+  id?: number;
+  part_id?: number;
+  part_name?: string;
+  quantity: number | string;
+  unit_cost: number | string;
+  subtotal: number | string;
+}
+
+interface PurchaseRecord {
+  id: number;
+  purchase_number: string;
+  supplier: string;
+  location_id?: number;
+  location_name?: string;
+  total_amount: number | string;
+  amount_paid: number | string;
+  payment_status: string;
+  payment_method?: string | null;
+  notes?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  item_count?: number;
+  items?: PurchaseItem[];
 }
 
 interface InternalTransferLedger {
@@ -215,6 +264,14 @@ const invoiceNetAmount = (invoice: Pick<CreditInvoice, "total_amount" | "returne
   );
 
 const todayYmd = () => new Date().toISOString().slice(0, 10);
+const currentMonthValue = () => todayYmd().slice(0, 7);
+const firstDayOfCurrentMonth = () => `${currentMonthValue()}-01`;
+
+function shiftMonthValue(value: string, offset: number) {
+  const [year, month] = (value || currentMonthValue()).split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1 + offset, 1));
+  return date.toISOString().slice(0, 7);
+}
 
 function daysLate(dueDate?: string) {
   if (!dueDate) return 0;
@@ -233,6 +290,119 @@ function agingBucket(invoice: CreditInvoice) {
   if (late <= 60) return "31-60 Days";
   if (late <= 90) return "61-90 Days";
   return "90+ Days";
+}
+
+function InvoiceItemsBreakdown({ invoice }: { invoice: CreditInvoice }) {
+  const items = Array.isArray(invoice.items) ? invoice.items : [];
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[1fr_260px]">
+      <div>
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Hidden invoice items
+          </p>
+          <span className="rounded-full bg-white px-2 py-1 text-[10px] font-extrabold uppercase text-slate-400 ring-1 ring-slate-200">
+            {items.length} line{items.length === 1 ? "" : "s"}
+          </span>
+        </div>
+        {items.length > 0 ? (
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <table className="w-full min-w-[620px] text-left text-xs">
+              <thead className="border-b border-slate-100 bg-slate-50">
+                <tr>
+                  <th className="px-4 py-2 text-[10px] font-extrabold uppercase text-slate-400">
+                    Item
+                  </th>
+                  <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                    Qty
+                  </th>
+                  <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                    Returned
+                  </th>
+                  <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                    Unit
+                  </th>
+                  <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                    Total
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {items.map((item, index) => (
+                  <tr key={`${item.id || item.part_id || item.part_name}-${index}`}>
+                    <td className="px-4 py-2">
+                      <p className="font-extrabold uppercase text-slate-800">
+                        {item.part_name || "Unnamed item"}
+                      </p>
+                      {item.part_id && (
+                        <p className="font-mono text-[10px] text-slate-400">
+                          Part #{item.part_id}
+                        </p>
+                      )}
+                    </td>
+                    <td className="px-4 py-2 text-right font-mono font-bold text-slate-700">
+                      {item.quantity}
+                    </td>
+                    <td className="px-4 py-2 text-right font-mono font-bold text-amber-600">
+                      {item.returned_quantity || 0}
+                    </td>
+                    <td className="px-4 py-2 text-right font-mono font-bold text-slate-700">
+                      ${fmt(item.unit_price)}
+                    </td>
+                    <td className="px-4 py-2 text-right font-mono font-extrabold text-blue-600">
+                      ${fmt(item.subtotal)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-5 text-sm font-bold text-slate-400">
+            No line items are attached to this invoice record.
+          </div>
+        )}
+      </div>
+      <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs">
+        <p className="mb-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          Invoice totals
+        </p>
+        <div className="space-y-2">
+          <div className="flex justify-between gap-3">
+            <span className="text-slate-500">Subtotal</span>
+            <span className="font-mono font-bold text-slate-800">
+              ${fmt(invoice.subtotal ?? invoice.total_amount)}
+            </span>
+          </div>
+          <div className="flex justify-between gap-3">
+            <span className="text-slate-500">Discount</span>
+            <span className="font-mono font-bold text-orange-500">
+              ${fmt(invoice.discount_amount || 0)}
+            </span>
+          </div>
+          <div className="flex justify-between gap-3">
+            <span className="text-slate-500">Tax</span>
+            <span className="font-mono font-bold text-slate-800">
+              ${fmt(invoice.tax_amount || 0)}
+            </span>
+          </div>
+          <div className="flex justify-between gap-3">
+            <span className="text-slate-500">Returned</span>
+            <span className="font-mono font-bold text-amber-600">
+              ${fmt(invoice.returned_amount || 0)}
+            </span>
+          </div>
+          <div className="flex justify-between gap-3 border-t border-slate-200 pt-2">
+            <span className="font-extrabold text-slate-700">Balance</span>
+            <span className="font-mono font-extrabold text-blue-600">
+              ${fmt(invoice.balance_due)}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function StatCard({
@@ -335,12 +505,14 @@ async function readApiResponse(res: Response) {
 
 export default function Ledgers() {
   const authFetch = useAuthFetch();
+  const { settings } = useSettings();
   const { canManageUsers, isManagement, user } = useAuth();
   const departmentFilter = useDepartmentFilter();
   const [activeTab, setActiveTab] = useState<Tab>("ar");
   const [invoices, setInvoices] = useState<CreditInvoice[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [purchases, setPurchases] = useState<PurchaseRecord[]>([]);
   const [internalTransfers, setInternalTransfers] = useState<InternalTransferLedger[]>([]);
   const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [chartAccounts, setChartAccounts] = useState<ChartAccount[]>([]);
@@ -358,10 +530,18 @@ export default function Ledgers() {
   const [expandedLedgerInvoiceId, setExpandedLedgerInvoiceId] = useState<
     number | null
   >(null);
+  const [expandedVendorId, setExpandedVendorId] = useState<number | null>(null);
+  const [expandedInternalPayableId, setExpandedInternalPayableId] = useState<
+    number | null
+  >(null);
   const [cashFrom, setCashFrom] = useState("");
   const [cashTo, setCashTo] = useState("");
-  const [periodMode, setPeriodMode] = useState<"all" | "month" | "year">("all");
-  const [periodMonth, setPeriodMonth] = useState(todayYmd().slice(0, 7));
+  const [periodMode, setPeriodMode] = useState<PeriodMode>("all");
+  const [periodMonth, setPeriodMonth] = useState(currentMonthValue());
+  const [periodMonthFrom, setPeriodMonthFrom] = useState(currentMonthValue());
+  const [periodMonthTo, setPeriodMonthTo] = useState(currentMonthValue());
+  const [periodDateFrom, setPeriodDateFrom] = useState(firstDayOfCurrentMonth());
+  const [periodDateTo, setPeriodDateTo] = useState(todayYmd());
   const [periodYear, setPeriodYear] = useState(todayYmd().slice(0, 4));
   const [showCustomerForm, setShowCustomerForm] = useState(false);
   const [editingCustomerId, setEditingCustomerId] = useState<number | null>(null);
@@ -421,6 +601,7 @@ export default function Ledgers() {
         creditRes,
         customerRes,
         supplierRes,
+        purchaseRes,
         internalTransferRes,
         journalRes,
         accountsRes,
@@ -433,6 +614,7 @@ export default function Ledgers() {
         ),
         authFetch(`${API_BASE_URL}/api/customers?${customerParams.toString()}`),
         authFetch(`${API_BASE_URL}/api/suppliers?include_inactive=true`),
+        authFetch(`${API_BASE_URL}/api/purchases`),
         authFetch(
           `${API_BASE_URL}/api/internal-transfer-ledger${
             transferParams.toString() ? `?${transferParams.toString()}` : ""
@@ -449,6 +631,7 @@ export default function Ledgers() {
       if (creditRes.ok) setInvoices(await creditRes.json());
       if (customerRes.ok) setCustomers(await customerRes.json());
       if (supplierRes.ok) setSuppliers(await supplierRes.json());
+      if (purchaseRes.ok) setPurchases(await purchaseRes.json());
       if (internalTransferRes.ok) setInternalTransfers(await internalTransferRes.json());
       if (journalRes.ok) setJournals(await journalRes.json());
       if (accountsRes.ok) setChartAccounts(await accountsRes.json());
@@ -646,18 +829,149 @@ export default function Ledgers() {
     return matchesStatus && haystack.includes(customerSearch.toLowerCase());
   });
 
-  const ledgerInvoices = (selectedLedger?.invoices || []).filter((invoice) => {
-    const date = invoice.invoice_date || "";
-    if (periodMode === "month") return date.slice(0, 7) === periodMonth;
-    if (periodMode === "year") return date.slice(0, 4) === periodYear;
-    return true;
-  });
-  const ledgerTransfers = (selectedLedger?.transfers || []).filter((transfer) => {
-    const date = (transfer.confirmed_at || transfer.created_at || "").slice(0, 10);
-    if (periodMode === "month") return date.slice(0, 7) === periodMonth;
-    if (periodMode === "year") return date.slice(0, 4) === periodYear;
-    return true;
-  });
+  const periodLabel = useMemo(() => {
+    if (periodMode === "month") return `Month ${periodMonth || "not set"}`;
+    if (periodMode === "months") {
+      const from = periodMonthFrom || "not set";
+      const to = periodMonthTo || from;
+      return from === to ? `Month ${from}` : `Months ${from} to ${to}`;
+    }
+    if (periodMode === "dates") {
+      const from = periodDateFrom || "start";
+      const to = periodDateTo || "end";
+      return `Dates ${from} to ${to}`;
+    }
+    if (periodMode === "year") return `Year ${periodYear || "not set"}`;
+    return "All dates";
+  }, [
+    periodDateFrom,
+    periodDateTo,
+    periodMode,
+    periodMonth,
+    periodMonthFrom,
+    periodMonthTo,
+    periodYear,
+  ]);
+
+  const isInSelectedPeriod = useCallback(
+    (rawDate?: string | null) => {
+      const date = (rawDate || "").slice(0, 10);
+      if (!date) return periodMode === "all";
+      if (periodMode === "month") return date.slice(0, 7) === periodMonth;
+      if (periodMode === "months") {
+        const month = date.slice(0, 7);
+        const from = periodMonthFrom || periodMonthTo || month;
+        const to = periodMonthTo || from;
+        const start = from <= to ? from : to;
+        const end = from <= to ? to : from;
+        return month >= start && month <= end;
+      }
+      if (periodMode === "dates") {
+        const from = periodDateFrom || periodDateTo || date;
+        const to = periodDateTo || from;
+        const start = from <= to ? from : to;
+        const end = from <= to ? to : from;
+        return date >= start && date <= end;
+      }
+      if (periodMode === "year") return date.slice(0, 4) === periodYear;
+      return true;
+    },
+    [
+      periodDateFrom,
+      periodDateTo,
+      periodMode,
+      periodMonth,
+      periodMonthFrom,
+      periodMonthTo,
+      periodYear,
+    ],
+  );
+
+  const ledgerInvoices = (selectedLedger?.invoices || []).filter((invoice) =>
+    isInSelectedPeriod(invoice.invoice_date),
+  );
+  const ledgerTransfers = (selectedLedger?.transfers || []).filter((transfer) =>
+    isInSelectedPeriod(transfer.confirmed_at || transfer.created_at),
+  );
+
+  const printCustomerStatement = useCallback(() => {
+    if (!selectedLedger) return;
+    const isInternalLedger = selectedLedger.ledger_type === "internal_receivable";
+    const total = isInternalLedger
+      ? ledgerTransfers.reduce(
+          (sum, transfer) => sum + Number(transfer.amount || 0),
+          0,
+        )
+      : ledgerInvoices.reduce(
+          (sum, invoice) => sum + Number(invoice.total_amount || 0),
+          0,
+        );
+    const paid = isInternalLedger
+      ? 0
+      : ledgerInvoices.reduce(
+          (sum, invoice) => sum + Number(invoice.amount_paid || 0),
+          0,
+        );
+    const open = isInternalLedger
+      ? total
+      : ledgerInvoices.reduce(
+          (sum, invoice) => sum + Number(invoice.balance_due || 0),
+          0,
+        );
+    const documentRows = isInternalLedger
+      ? ledgerTransfers.map((transfer) => ({
+          label: `${transfer.reference} · ${(transfer.confirmed_at || transfer.created_at || "").slice(0, 10)}`,
+          value: `$${fmt(transfer.amount)}`,
+        }))
+      : ledgerInvoices.map((invoice) => ({
+          label: `${invoice.serial_no} · ${invoice.invoice_date?.slice(0, 10) || "-"}`,
+          value: `$${fmt(invoice.total_amount)} / Open $${fmt(invoice.balance_due)}`,
+        }));
+
+    printReport(
+      {
+        title: isInternalLedger
+          ? "Internal AR Statement"
+          : "Customer AR Statement",
+        number: `AR-${selectedLedger.id}-${todayYmd()}`,
+        date: todayYmd(),
+        partyLabel: isInternalLedger ? "Counterparty" : "Customer",
+        partyName: selectedLedger.name,
+        departmentName: selectedLedger.department_name || "",
+        status: periodLabel,
+        meta: [
+          { label: "Period", value: periodLabel },
+          {
+            label: isInternalLedger ? "Transfers" : "Invoices",
+            value: String(documentRows.length),
+          },
+          { label: "Open Balance", value: `$${fmt(open)}` },
+        ],
+        reportGroups: [
+          {
+            title: "Statement Summary",
+            rows: [
+              { label: "Period", value: periodLabel },
+              { label: "Documents", value: String(documentRows.length) },
+              { label: "Total", value: `$${fmt(total)}` },
+              !isInternalLedger
+                ? { label: "Paid", value: `$${fmt(paid)}` }
+                : null,
+              { label: "Open", value: `$${fmt(open)}`, emphasis: true },
+            ].filter(Boolean) as { label: string; value: string; emphasis?: boolean }[],
+          },
+          {
+            title: isInternalLedger ? "Transfers" : "Invoices",
+            rows: documentRows.length
+              ? documentRows
+              : [{ label: "No documents in selected period", value: "$0.00" }],
+          },
+        ],
+        notes: `Printed from AR Ledger for ${periodLabel}.`,
+      },
+      settings,
+    );
+  }, [ledgerInvoices, ledgerTransfers, periodLabel, selectedLedger, settings]);
 
   const agingBuckets = useMemo(() => {
     const base = ["Current", "1-30 Days", "31-60 Days", "61-90 Days", "90+ Days"].map(
@@ -686,6 +1000,153 @@ export default function Ledgers() {
     return sum + (credit ? amount : debit ? -amount : 0);
   }, 0);
 
+  const getSupplierPurchases = useCallback(
+    (supplier: Supplier) => {
+      const vendorName = supplier.name.trim().toLowerCase();
+      return purchases.filter(
+        (purchase) => purchase.supplier?.trim().toLowerCase() === vendorName,
+      );
+    },
+    [purchases],
+  );
+
+  const getSupplierPayableEntries = useCallback(
+    (supplier: Supplier) => {
+      const vendorName = supplier.name.trim().toLowerCase();
+      return payableEntries.filter((entry) =>
+        `${entry.reference} ${entry.description} ${entry.debit_account} ${entry.credit_account}`
+          .toLowerCase()
+          .includes(vendorName),
+      );
+    },
+    [payableEntries],
+  );
+
+  const supplierPayableBalance = useCallback(
+    (supplier: Supplier) =>
+      getSupplierPayableEntries(supplier).reduce((sum, entry) => {
+        const amount = Number(entry.amount || 0);
+        const credit = entry.credit_account?.toLowerCase().includes("payable");
+        const debit = entry.debit_account?.toLowerCase().includes("payable");
+        return sum + (credit ? amount : debit ? -amount : 0);
+      }, 0),
+    [getSupplierPayableEntries],
+  );
+
+  const printVendorReport = useCallback(
+    (supplier: Supplier) => {
+      const vendorPurchases = getSupplierPurchases(supplier);
+      const vendorPayables = getSupplierPayableEntries(supplier);
+      const totalPurchased = vendorPurchases.reduce(
+        (sum, purchase) => sum + Number(purchase.total_amount || 0),
+        0,
+      );
+      const totalPaid = vendorPurchases.reduce(
+        (sum, purchase) => sum + Number(purchase.amount_paid || 0),
+        0,
+      );
+      const openPayable = supplierPayableBalance(supplier);
+
+      printReport(
+        {
+          title: "Vendor Ledger Statement",
+          number: `VEN-${supplier.id}-${todayYmd()}`,
+          date: todayYmd(),
+          partyLabel: "Vendor",
+          partyName: supplier.name,
+          status: supplier.is_active ? "Active" : "Inactive",
+          meta: [
+            supplier.contact_person
+              ? { label: "Contact Person", value: supplier.contact_person }
+              : null,
+            supplier.phone ? { label: "Phone", value: supplier.phone } : null,
+            supplier.email ? { label: "Email", value: supplier.email } : null,
+            supplier.updated_at
+              ? { label: "Updated", value: supplier.updated_at.slice(0, 10) }
+              : null,
+          ].filter(Boolean) as { label: string; value: string }[],
+          reportGroups: [
+            {
+              title: "Vendor Summary",
+              rows: [
+                { label: "Status", value: supplier.is_active ? "Active" : "Inactive" },
+                { label: "Purchase Documents", value: String(vendorPurchases.length) },
+                { label: "Payable Journal Lines", value: String(vendorPayables.length) },
+                { label: "Total Purchased", value: `$${fmt(totalPurchased)}` },
+                { label: "Amount Paid", value: `$${fmt(totalPaid)}` },
+                { label: "Open Payable", value: `$${fmt(openPayable)}`, emphasis: true },
+              ],
+            },
+            {
+              title: "Purchase Documents",
+              rows: vendorPurchases.length
+                ? vendorPurchases.map((purchase) => ({
+                    label: `${purchase.purchase_number} · ${purchase.created_at?.slice(0, 10) || "-"}`,
+                    value: `$${fmt(purchase.total_amount)} / Paid $${fmt(purchase.amount_paid)}`,
+                  }))
+                : [{ label: "No purchase documents found", value: "$0.00" }],
+            },
+            {
+              title: "Payable Ledger Lines",
+              rows: vendorPayables.length
+                ? vendorPayables.map((entry) => ({
+                    label: `${entry.reference} · ${entry.entry_date?.slice(0, 10) || "-"}`,
+                    value: `$${fmt(entry.amount)}`,
+                  }))
+                : [{ label: "No payable journal lines found", value: "$0.00" }],
+            },
+          ],
+          notes: [supplier.address, supplier.notes].filter(Boolean).join("\n"),
+        },
+        settings,
+      );
+    },
+    [
+      getSupplierPayableEntries,
+      getSupplierPurchases,
+      settings,
+      supplierPayableBalance,
+    ],
+  );
+
+  const printInternalPayableTransfer = useCallback(
+    (transfer: InternalTransferLedger) => {
+      printReport(
+        {
+          title: "Internal Vendor Payable",
+          number: transfer.reference,
+          date: (transfer.confirmed_at || transfer.created_at || "").slice(0, 10),
+          partyLabel: "Internal Vendor",
+          partyName: transfer.from_department || "Sending department",
+          secondaryPartyLabel: "Receiving Department",
+          secondaryPartyName: transfer.to_department || "",
+          status: transfer.status,
+          meta: [
+            { label: "Item", value: transfer.part_name || "Inventory transfer" },
+            { label: "Quantity", value: String(transfer.quantity) },
+            { label: "Unit Cost", value: `$${fmt(transfer.unit_cost)}` },
+            { label: "Amount", value: `$${fmt(transfer.amount)}` },
+          ],
+          reportGroups: [
+            {
+              title: "Transfer Summary",
+              rows: [
+                { label: "Reference", value: transfer.reference },
+                { label: "From", value: transfer.from_department || "Sender" },
+                { label: "To", value: transfer.to_department || "Receiver" },
+                { label: "Status", value: transfer.status },
+                { label: "Payable Amount", value: `$${fmt(transfer.amount)}`, emphasis: true },
+              ],
+            },
+          ],
+          notes: "Internal department transfer recognized as vendor payable.",
+        },
+        settings,
+      );
+    },
+    [settings],
+  );
+
   const filteredSuppliers = suppliers.filter((supplier) =>
     `${supplier.name} ${supplier.phone || ""} ${supplier.email || ""} ${
       supplier.contact_person || ""
@@ -693,6 +1154,40 @@ export default function Ledgers() {
       .toLowerCase()
       .includes(vendorSearch.toLowerCase()),
   );
+
+  const printVendorDirectory = useCallback(() => {
+    printReport(
+      {
+        title: "Vendor Ledger Directory",
+        number: `VENDORS-${todayYmd()}`,
+        date: todayYmd(),
+        status: `${filteredSuppliers.length} vendors`,
+        reportGroups: [
+          {
+            title: "Vendor Records",
+            rows: filteredSuppliers.length
+              ? filteredSuppliers.map((supplier) => ({
+                  label: supplier.name,
+                  value: `${supplier.is_active ? "Active" : "Inactive"} · ${
+                    supplier.phone || supplier.email || supplier.contact_person || "No contact"
+                  }`,
+                }))
+              : [{ label: "No vendors found", value: "" }],
+          },
+          {
+            title: "Summary",
+            rows: [
+              { label: "Active Vendors", value: String(filteredSuppliers.filter((supplier) => supplier.is_active).length) },
+              { label: "Inactive Vendors", value: String(filteredSuppliers.filter((supplier) => !supplier.is_active).length) },
+              { label: "Accounts Payable", value: `$${fmt(accountsPayable)}`, emphasis: true },
+            ],
+          },
+        ],
+        notes: "Printed from Vendor Ledgers.",
+      },
+      settings,
+    );
+  }, [accountsPayable, filteredSuppliers, settings]);
 
   const resetSupplierForm = () => {
     setShowSupplierForm(false);
@@ -1502,48 +1997,150 @@ export default function Ledgers() {
                             : "Customer statement / IFRS 9 receivable ledger"}
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {selectedLedger.ledger_type !== "internal_receivable" && (
+                      <div className="flex flex-col items-end gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {selectedLedger.ledger_type !== "internal_receivable" && (
+                            <button
+                              onClick={() => toggleCustomer(selectedLedger)}
+                              disabled={!canManageUsers}
+                              className={`h-9 rounded-lg px-4 text-xs font-extrabold uppercase disabled:opacity-50 ${
+                                selectedLedger.is_active
+                                  ? "bg-green-100 text-green-700 ring-1 ring-green-200"
+                                  : "bg-slate-100 text-slate-500 ring-1 ring-slate-200"
+                              }`}
+                            >
+                              {selectedLedger.is_active ? "Active" : "Blocked"}
+                            </button>
+                          )}
                           <button
-                            onClick={() => toggleCustomer(selectedLedger)}
-                            disabled={!canManageUsers}
-                            className={`h-9 rounded-lg px-4 text-xs font-extrabold uppercase disabled:opacity-50 ${
-                              selectedLedger.is_active
-                                ? "bg-green-100 text-green-700 ring-1 ring-green-200"
-                                : "bg-slate-100 text-slate-500 ring-1 ring-slate-200"
-                            }`}
+                            type="button"
+                            onClick={printCustomerStatement}
+                            className="flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-3 text-xs font-extrabold uppercase text-white hover:bg-slate-700"
                           >
-                            {selectedLedger.is_active ? "Active" : "Blocked"}
+                            <Printer size={14} />
+                            Print Statement
                           </button>
-                        )}
-                        {(["all", "month", "year"] as const).map((mode) => (
-                          <button
-                            key={mode}
-                            onClick={() => setPeriodMode(mode)}
-                            className={`h-9 rounded-lg px-3 text-xs font-extrabold uppercase ${
-                              periodMode === mode
-                                ? "bg-blue-600 text-white"
-                                : "bg-white text-slate-500 ring-1 ring-slate-200"
-                            }`}
-                          >
-                            {mode}
-                          </button>
-                        ))}
-                        {periodMode === "month" && (
-                          <input
-                            type="month"
-                            value={periodMonth}
-                            onChange={(event) => setPeriodMonth(event.target.value)}
-                            className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-bold outline-none focus:border-blue-500"
-                          />
-                        )}
-                        {periodMode === "year" && (
-                          <input
-                            type="number"
-                            value={periodYear}
-                            onChange={(event) => setPeriodYear(event.target.value)}
-                            className="h-9 w-24 rounded-lg border border-slate-200 px-3 text-xs font-bold outline-none focus:border-blue-500"
-                          />
+                          {(
+                            [
+                              ["all", "All"],
+                              ["month", "Month"],
+                              ["months", "Months"],
+                              ["dates", "Dates"],
+                              ["year", "Year"],
+                            ] as const
+                          ).map(([mode, label]) => (
+                            <button
+                              key={mode}
+                              onClick={() => setPeriodMode(mode)}
+                              className={`h-9 rounded-lg px-3 text-xs font-extrabold uppercase ${
+                                periodMode === mode
+                                  ? "bg-blue-600 text-white"
+                                  : "bg-white text-slate-500 ring-1 ring-slate-200"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        {periodMode !== "all" && (
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {periodMode === "month" && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPeriodMonth((value) =>
+                                      shiftMonthValue(value, -1),
+                                    )
+                                  }
+                                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-blue-600"
+                                  title="Previous month"
+                                >
+                                  <ChevronRight size={15} className="rotate-180" />
+                                </button>
+                                <input
+                                  type="month"
+                                  value={periodMonth}
+                                  onChange={(event) =>
+                                    setPeriodMonth(event.target.value)
+                                  }
+                                  className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-bold outline-none focus:border-blue-500"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPeriodMonth((value) =>
+                                      shiftMonthValue(value, 1),
+                                    )
+                                  }
+                                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-blue-600"
+                                  title="Next month"
+                                >
+                                  <ChevronRight size={15} />
+                                </button>
+                              </>
+                            )}
+                            {periodMode === "months" && (
+                              <>
+                                <input
+                                  type="month"
+                                  value={periodMonthFrom}
+                                  onChange={(event) =>
+                                    setPeriodMonthFrom(event.target.value)
+                                  }
+                                  className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-bold outline-none focus:border-blue-500"
+                                  title="From month"
+                                />
+                                <span className="text-[10px] font-extrabold uppercase text-slate-400">
+                                  to
+                                </span>
+                                <input
+                                  type="month"
+                                  value={periodMonthTo}
+                                  onChange={(event) =>
+                                    setPeriodMonthTo(event.target.value)
+                                  }
+                                  className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-bold outline-none focus:border-blue-500"
+                                  title="To month"
+                                />
+                              </>
+                            )}
+                            {periodMode === "dates" && (
+                              <>
+                                <input
+                                  type="date"
+                                  value={periodDateFrom}
+                                  onChange={(event) =>
+                                    setPeriodDateFrom(event.target.value)
+                                  }
+                                  className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-bold outline-none focus:border-blue-500"
+                                  title="From date"
+                                />
+                                <span className="text-[10px] font-extrabold uppercase text-slate-400">
+                                  to
+                                </span>
+                                <input
+                                  type="date"
+                                  value={periodDateTo}
+                                  onChange={(event) =>
+                                    setPeriodDateTo(event.target.value)
+                                  }
+                                  className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-bold outline-none focus:border-blue-500"
+                                  title="To date"
+                                />
+                              </>
+                            )}
+                            {periodMode === "year" && (
+                              <input
+                                type="number"
+                                value={periodYear}
+                                onChange={(event) =>
+                                  setPeriodYear(event.target.value)
+                                }
+                                className="h-9 w-24 rounded-lg border border-slate-200 px-3 text-xs font-bold outline-none focus:border-blue-500"
+                              />
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1696,6 +2293,9 @@ export default function Ledgers() {
                             <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
                               Balance
                             </th>
+                            <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                              Print
+                            </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -1763,47 +2363,29 @@ export default function Ledgers() {
                               <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-blue-600">
                                 ${fmt(invoice.balance_due)}
                               </td>
+                              <td
+                                className="px-5 py-3 text-right"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    printCreditSaleInvoice(invoice, settings)
+                                  }
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-200 px-2.5 text-[10px] font-extrabold uppercase text-blue-600 hover:bg-blue-50"
+                                >
+                                  <Printer size={12} />
+                                  Print
+                                </button>
+                              </td>
                                 </tr>
                                 {expanded && (
                                   <tr>
                                     <td
-                                      colSpan={isManagement ? 7 : 6}
+                                      colSpan={isManagement ? 8 : 7}
                                       className="bg-slate-50 px-5 py-4"
                                     >
-                                      <div className="grid gap-3 text-xs md:grid-cols-4">
-                                        <div>
-                                          <p className="text-[10px] font-bold uppercase text-slate-400">
-                                            Invoice Ref
-                                          </p>
-                                          <p className="font-mono font-extrabold text-slate-800">
-                                            {invoice.serial_no}
-                                          </p>
-                                        </div>
-                                        <div>
-                                          <p className="text-[10px] font-bold uppercase text-slate-400">
-                                            Customer
-                                          </p>
-                                          <p className="font-extrabold text-slate-800">
-                                            {invoice.customer_name}
-                                          </p>
-                                        </div>
-                                        <div>
-                                          <p className="text-[10px] font-bold uppercase text-slate-400">
-                                            Net Invoiced
-                                          </p>
-                                          <p className="font-mono font-extrabold text-slate-800">
-                                            ${fmt(invoiceNetAmount(invoice))}
-                                          </p>
-                                        </div>
-                                        <div>
-                                          <p className="text-[10px] font-bold uppercase text-slate-400">
-                                            Returned
-                                          </p>
-                                          <p className="font-mono font-extrabold text-amber-600">
-                                            ${fmt(invoice.returned_amount || 0)}
-                                          </p>
-                                        </div>
-                                      </div>
+                                      <InvoiceItemsBreakdown invoice={invoice} />
                                     </td>
                                   </tr>
                                 )}
@@ -1812,7 +2394,7 @@ export default function Ledgers() {
                           })}
                           {ledgerInvoices.length === 0 && (
                             <tr>
-                              <td colSpan={isManagement ? 7 : 6} className="px-5 py-12 text-center text-sm font-bold text-slate-400">
+                              <td colSpan={isManagement ? 8 : 7} className="px-5 py-12 text-center text-sm font-bold text-slate-400">
                                 No invoices found for this period.
                               </td>
                             </tr>
@@ -1901,40 +2483,7 @@ export default function Ledgers() {
                         {expanded && (
                           <tr>
                             <td colSpan={4} className="bg-slate-50 px-5 py-4">
-                              <div className="grid gap-3 text-xs md:grid-cols-4">
-                                <div>
-                                  <p className="text-[10px] font-bold uppercase text-slate-400">
-                                    Invoice Date
-                                  </p>
-                                  <p className="font-mono font-extrabold text-slate-800">
-                                    {invoice.invoice_date?.slice(0, 10) || "-"}
-                                  </p>
-                                </div>
-                                <div>
-                                  <p className="text-[10px] font-bold uppercase text-slate-400">
-                                    Due Date
-                                  </p>
-                                  <p className="font-mono font-extrabold text-slate-800">
-                                    {invoice.due_date?.slice(0, 10) || "-"}
-                                  </p>
-                                </div>
-                                <div>
-                                  <p className="text-[10px] font-bold uppercase text-slate-400">
-                                    Amount Paid
-                                  </p>
-                                  <p className="font-mono font-extrabold text-green-600">
-                                    ${fmt(invoice.amount_paid)}
-                                  </p>
-                                </div>
-                                <div>
-                                  <p className="text-[10px] font-bold uppercase text-slate-400">
-                                    Net Invoiced
-                                  </p>
-                                  <p className="font-mono font-extrabold text-slate-800">
-                                    ${fmt(invoiceNetAmount(invoice))}
-                                  </p>
-                                </div>
-                              </div>
+                              <InvoiceItemsBreakdown invoice={invoice} />
                             </td>
                           </tr>
                         )}
@@ -2005,6 +2554,14 @@ export default function Ledgers() {
                     <Plus size={15} />
                     Add Vendor
                   </button>
+                  <button
+                    type="button"
+                    onClick={printVendorDirectory}
+                    className="flex h-10 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-700"
+                  >
+                    <Printer size={15} />
+                    Print Vendors
+                  </button>
                 </div>
               </div>
 
@@ -2060,41 +2617,127 @@ export default function Ledgers() {
                       <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-emerald-700">Department</th>
                       <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-emerald-700">Amount</th>
                       <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-emerald-700">Status</th>
+                      <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-emerald-700">Print</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-emerald-100 bg-white">
-                    {internalPayableTransfers.map((transfer) => (
-                      <tr key={transfer.id} className="hover:bg-emerald-50/40">
-                        <td className="px-5 py-3">
-                          <p className="text-sm font-extrabold text-slate-900">
-                            {transfer.from_department || "Store Department"}
-                          </p>
-                          <p className="text-[11px] font-bold text-slate-400">
-                            {transfer.reference}
-                          </p>
-                        </td>
-                        <td className="px-5 py-3 text-xs font-semibold text-slate-600">
-                          <p>{transfer.part_name || "Inventory transfer"}</p>
-                          <p className="font-mono text-slate-400">
-                            {Number(transfer.quantity).toFixed(2)} @ ${fmt(Number(transfer.unit_cost))}
-                          </p>
-                        </td>
-                        <td className="px-5 py-3 text-xs font-bold text-slate-600">
-                          {transfer.to_department || "Receiving department"}
-                        </td>
-                        <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-emerald-700">
-                          ${fmt(Number(transfer.amount))}
-                        </td>
-                        <td className="px-5 py-3 text-right">
-                          <span className="rounded-full bg-emerald-100 px-3 py-1.5 text-[10px] font-extrabold uppercase text-emerald-700">
-                            {transfer.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {internalPayableTransfers.map((transfer) => {
+                      const expanded = expandedInternalPayableId === transfer.id;
+                      return (
+                        <Fragment key={transfer.id}>
+                          <tr
+                            onClick={() =>
+                              setExpandedInternalPayableId(
+                                expanded ? null : transfer.id,
+                              )
+                            }
+                            className={`cursor-pointer hover:bg-emerald-50/40 ${
+                              expanded ? "bg-emerald-50/50" : ""
+                            }`}
+                          >
+                            <td className="px-5 py-3">
+                              <div className="flex items-start gap-2">
+                                <ChevronRight
+                                  size={14}
+                                  className={`mt-0.5 text-emerald-400 transition-transform ${
+                                    expanded ? "rotate-90 text-emerald-700" : ""
+                                  }`}
+                                />
+                                <div>
+                                  <p className="text-sm font-extrabold text-slate-900">
+                                    {transfer.from_department || "Store Department"}
+                                  </p>
+                                  <p className="text-[11px] font-bold text-slate-400">
+                                    {transfer.reference}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-5 py-3 text-xs font-semibold text-slate-600">
+                              <p>{transfer.part_name || "Inventory transfer"}</p>
+                              <p className="font-mono text-slate-400">
+                                {Number(transfer.quantity).toFixed(2)} @ ${fmt(Number(transfer.unit_cost))}
+                              </p>
+                            </td>
+                            <td className="px-5 py-3 text-xs font-bold text-slate-600">
+                              {transfer.to_department || "Receiving department"}
+                            </td>
+                            <td className="px-5 py-3 text-right font-mono text-sm font-extrabold text-emerald-700">
+                              ${fmt(Number(transfer.amount))}
+                            </td>
+                            <td className="px-5 py-3 text-right">
+                              <span className="rounded-full bg-emerald-100 px-3 py-1.5 text-[10px] font-extrabold uppercase text-emerald-700">
+                                {transfer.status}
+                              </span>
+                            </td>
+                            <td
+                              className="px-5 py-3 text-right"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => printInternalPayableTransfer(transfer)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 px-2.5 text-[10px] font-extrabold uppercase text-emerald-700 hover:bg-emerald-50"
+                              >
+                                <Printer size={12} />
+                                Print
+                              </button>
+                            </td>
+                          </tr>
+                          {expanded && (
+                            <tr>
+                              <td colSpan={6} className="bg-emerald-50/30 px-6 py-4">
+                                <div className="grid gap-3 text-xs md:grid-cols-5">
+                                  <div>
+                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
+                                      Reference
+                                    </p>
+                                    <p className="font-mono font-extrabold text-slate-800">
+                                      {transfer.reference}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
+                                      From
+                                    </p>
+                                    <p className="font-extrabold text-slate-800">
+                                      {transfer.from_department || "Sender"}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
+                                      To
+                                    </p>
+                                    <p className="font-extrabold text-slate-800">
+                                      {transfer.to_department || "Receiver"}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
+                                      Confirmed
+                                    </p>
+                                    <p className="font-mono font-extrabold text-slate-800">
+                                      {(transfer.confirmed_at || transfer.created_at || "").slice(0, 10) || "-"}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="text-[10px] font-bold uppercase text-emerald-700">
+                                      Amount
+                                    </p>
+                                    <p className="font-mono font-extrabold text-emerald-700">
+                                      ${fmt(transfer.amount)}
+                                    </p>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
                     {internalPayableTransfers.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="px-5 py-8 text-center text-xs font-bold text-slate-400">
+                        <td colSpan={6} className="px-5 py-8 text-center text-xs font-bold text-slate-400">
                           No internal department transfer ledger entries yet.
                         </td>
                       </tr>
@@ -2111,43 +2754,303 @@ export default function Ledgers() {
                       <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">Contact</th>
                       <th className="px-5 py-3 text-[10px] font-extrabold uppercase text-slate-400">Ledger Role</th>
                       <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">Status</th>
+                      <th className="px-5 py-3 text-right text-[10px] font-extrabold uppercase text-slate-400">Print</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredSuppliers.map((supplier) => (
-                      <tr key={supplier.id} className="hover:bg-blue-50/30">
-                        <td className="px-5 py-3">
-                          <p className="text-sm font-extrabold text-slate-900">
-                            {supplier.name}
-                          </p>
-                          <p className="text-[11px] font-bold text-slate-400">
-                            {supplier.address || "No address"}
-                          </p>
-                        </td>
-                        <td className="px-5 py-3 text-xs font-semibold text-slate-600">
-                          <p>{supplier.contact_person || "No contact person"}</p>
-                          <p className="text-slate-400">
-                            {supplier.phone || supplier.email || "No contact"}
-                          </p>
-                        </td>
-                        <td className="px-5 py-3">
-                          <span className="rounded-full bg-slate-100 px-3 py-1 text-[10px] font-extrabold uppercase text-slate-600">
-                            Accounts Payable
-                          </span>
-                        </td>
-                        <td className="px-5 py-3 text-right">
-                          <span
-                            className={`rounded-full px-3 py-1.5 text-[10px] font-extrabold uppercase ${
-                              supplier.is_active
-                                ? "bg-green-100 text-green-700"
-                                : "bg-slate-100 text-slate-500"
+                    {filteredSuppliers.map((supplier) => {
+                      const expanded = expandedVendorId === supplier.id;
+                      const vendorPurchases = getSupplierPurchases(supplier);
+                      const vendorPayables = getSupplierPayableEntries(supplier);
+                      const openPayable = supplierPayableBalance(supplier);
+                      const totalPurchased = vendorPurchases.reduce(
+                        (sum, purchase) => sum + Number(purchase.total_amount || 0),
+                        0,
+                      );
+                      const totalPaid = vendorPurchases.reduce(
+                        (sum, purchase) => sum + Number(purchase.amount_paid || 0),
+                        0,
+                      );
+                      return (
+                        <Fragment key={supplier.id}>
+                          <tr
+                            onClick={() =>
+                              setExpandedVendorId(expanded ? null : supplier.id)
+                            }
+                            className={`cursor-pointer hover:bg-blue-50/30 ${
+                              expanded ? "bg-blue-50/20" : ""
                             }`}
                           >
-                            {supplier.is_active ? "Active" : "Inactive"}
-                          </span>
+                            <td className="px-5 py-3">
+                              <div className="flex items-start gap-2">
+                                <ChevronRight
+                                  size={14}
+                                  className={`mt-0.5 text-slate-400 transition-transform ${
+                                    expanded ? "rotate-90 text-blue-500" : ""
+                                  }`}
+                                />
+                                <div>
+                                  <p className="text-sm font-extrabold text-slate-900">
+                                    {supplier.name}
+                                  </p>
+                                  <p className="text-[11px] font-bold text-slate-400">
+                                    {supplier.address || "No address"}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-5 py-3 text-xs font-semibold text-slate-600">
+                              <p>{supplier.contact_person || "No contact person"}</p>
+                              <p className="text-slate-400">
+                                {supplier.phone || supplier.email || "No contact"}
+                              </p>
+                            </td>
+                            <td className="px-5 py-3">
+                              <span className="rounded-full bg-slate-100 px-3 py-1 text-[10px] font-extrabold uppercase text-slate-600">
+                                Accounts Payable
+                              </span>
+                            </td>
+                            <td className="px-5 py-3 text-right">
+                              <span
+                                className={`rounded-full px-3 py-1.5 text-[10px] font-extrabold uppercase ${
+                                  supplier.is_active
+                                    ? "bg-green-100 text-green-700"
+                                    : "bg-slate-100 text-slate-500"
+                                }`}
+                              >
+                                {supplier.is_active ? "Active" : "Inactive"}
+                              </span>
+                            </td>
+                            <td
+                              className="px-5 py-3 text-right"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => printVendorReport(supplier)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-200 px-2.5 text-[10px] font-extrabold uppercase text-blue-600 hover:bg-blue-50"
+                              >
+                                <Printer size={12} />
+                                Print
+                              </button>
+                            </td>
+                          </tr>
+                          {expanded && (
+                            <tr>
+                              <td colSpan={5} className="bg-slate-50 px-6 py-4">
+                                <div className="grid gap-5 lg:grid-cols-[300px_1fr]">
+                                  <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs">
+                                    <div>
+                                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                                        Vendor Name
+                                      </p>
+                                      <p className="text-sm font-extrabold text-slate-900">
+                                        {supplier.name}
+                                      </p>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-3">
+                                      <div>
+                                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                                          Phone
+                                        </p>
+                                        <p className="font-bold text-slate-700">
+                                          {supplier.phone || "-"}
+                                        </p>
+                                      </div>
+                                      <div>
+                                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                                          Email
+                                        </p>
+                                        <p className="break-all font-bold text-slate-700">
+                                          {supplier.email || "-"}
+                                        </p>
+                                      </div>
+                                      <div>
+                                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                                          Contact
+                                        </p>
+                                        <p className="font-bold text-slate-700">
+                                          {supplier.contact_person || "-"}
+                                        </p>
+                                      </div>
+                                      <div>
+                                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                                          Updated
+                                        </p>
+                                        <p className="font-mono font-bold text-slate-700">
+                                          {supplier.updated_at?.slice(0, 10) || "-"}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                                        Address
+                                      </p>
+                                      <p className="font-semibold text-slate-600">
+                                        {supplier.address || "No address recorded."}
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                                        Notes
+                                      </p>
+                                      <p className="font-semibold text-slate-600">
+                                        {supplier.notes || "No notes recorded."}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => printVendorReport(supplier)}
+                                      className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 text-xs font-extrabold uppercase text-white hover:bg-slate-700"
+                                    >
+                                      <Printer size={13} />
+                                      Print Vendor Statement
+                                    </button>
+                                  </div>
+                                  <div className="space-y-4">
+                                    <div className="grid gap-3 md:grid-cols-3">
+                                      <div className="rounded-xl border border-slate-200 bg-white p-4">
+                                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                                          Purchases
+                                        </p>
+                                        <p className="font-mono text-lg font-extrabold text-slate-900">
+                                          {vendorPurchases.length}
+                                        </p>
+                                      </div>
+                                      <div className="rounded-xl border border-slate-200 bg-white p-4">
+                                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                                          Total Purchased
+                                        </p>
+                                        <p className="font-mono text-lg font-extrabold text-slate-900">
+                                          ${fmt(totalPurchased)}
+                                        </p>
+                                      </div>
+                                      <div className="rounded-xl border border-slate-200 bg-white p-4">
+                                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                                          Open Payable
+                                        </p>
+                                        <p className="font-mono text-lg font-extrabold text-blue-600">
+                                          ${fmt(openPayable)}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                                      <div className="border-b border-slate-100 px-4 py-3">
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                          Purchase documents
+                                        </p>
+                                      </div>
+                                      {vendorPurchases.length > 0 ? (
+                                        <table className="w-full min-w-[640px] text-left text-xs">
+                                          <thead className="bg-slate-50">
+                                            <tr>
+                                              <th className="px-4 py-2 text-[10px] font-extrabold uppercase text-slate-400">
+                                                Purchase
+                                              </th>
+                                              <th className="px-4 py-2 text-[10px] font-extrabold uppercase text-slate-400">
+                                                Location
+                                              </th>
+                                              <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                                                Total
+                                              </th>
+                                              <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                                                Paid
+                                              </th>
+                                              <th className="px-4 py-2 text-right text-[10px] font-extrabold uppercase text-slate-400">
+                                                Status
+                                              </th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-slate-100">
+                                            {vendorPurchases.map((purchase) => (
+                                              <tr key={purchase.id}>
+                                                <td className="px-4 py-2">
+                                                  <p className="font-mono font-extrabold text-slate-800">
+                                                    {purchase.purchase_number}
+                                                  </p>
+                                                  <p className="text-[10px] font-bold text-slate-400">
+                                                    {purchase.created_at?.slice(0, 10)}
+                                                  </p>
+                                                </td>
+                                                <td className="px-4 py-2 font-bold text-slate-600">
+                                                  {purchase.location_name || "-"}
+                                                </td>
+                                                <td className="px-4 py-2 text-right font-mono font-bold text-slate-700">
+                                                  ${fmt(purchase.total_amount)}
+                                                </td>
+                                                <td className="px-4 py-2 text-right font-mono font-bold text-green-600">
+                                                  ${fmt(purchase.amount_paid)}
+                                                </td>
+                                                <td className="px-4 py-2 text-right">
+                                                  <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-extrabold uppercase text-slate-600">
+                                                    {purchase.payment_status}
+                                                  </span>
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      ) : (
+                                        <p className="px-4 py-5 text-sm font-bold text-slate-400">
+                                          No purchase documents found for this vendor.
+                                        </p>
+                                      )}
+                                    </div>
+                                    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                                      <div className="border-b border-slate-100 px-4 py-3">
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                          Payable journal lines
+                                        </p>
+                                      </div>
+                                      {vendorPayables.length > 0 ? (
+                                        <table className="w-full min-w-[560px] text-left text-xs">
+                                          <tbody className="divide-y divide-slate-100">
+                                            {vendorPayables.map((entry) => (
+                                              <tr key={entry.id}>
+                                                <td className="px-4 py-2">
+                                                  <p className="font-mono font-extrabold text-slate-800">
+                                                    {entry.reference}
+                                                  </p>
+                                                  <p className="font-semibold text-slate-500">
+                                                    {entry.description}
+                                                  </p>
+                                                </td>
+                                                <td className="px-4 py-2 font-mono font-bold text-slate-500">
+                                                  {entry.entry_date?.slice(0, 10)}
+                                                </td>
+                                                <td className="px-4 py-2 text-right font-mono font-extrabold text-blue-600">
+                                                  ${fmt(entry.amount)}
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      ) : (
+                                        <p className="px-4 py-5 text-sm font-bold text-slate-400">
+                                          No payable journal lines found for this vendor.
+                                        </p>
+                                      )}
+                                    </div>
+                                    {totalPaid > 0 && (
+                                      <p className="text-right text-[11px] font-bold uppercase text-slate-400">
+                                        Paid through purchase records: ${fmt(totalPaid)}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                    {filteredSuppliers.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="px-5 py-12 text-center text-sm font-bold text-slate-400">
+                          No vendors found.
                         </td>
                       </tr>
-                    ))}
+                    )}
                   </tbody>
                 </table>
               </div>
