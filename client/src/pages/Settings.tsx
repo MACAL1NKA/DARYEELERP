@@ -2,8 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import {
   Building2,
   Palette,
-  Shield,
-  Users,
+  CreditCard,
   Save,
   RefreshCw,
   Eye,
@@ -34,6 +33,7 @@ import {
   mergeDocumentTemplates,
   renderPrintableDocumentHtml,
 } from "../printing";
+import PaymentMethodsTab from "./PaymentMethodsTab";
 import type {
   DocumentSectionTemplate,
   DocumentTemplate,
@@ -480,7 +480,7 @@ function AppearanceTab() {
 }
 
 // ─── TAB: SECURITY ────────────────────────────────────────────────
-function SecurityTab() {
+export function SecurityTab() {
   const { user } = useAuth();
   const authFetch = useAuthFetch();
   const [cpForm, setCpForm] = useState({ current: "", next: "", confirm: "" });
@@ -792,7 +792,7 @@ function SecurityTab() {
 }
 
 // ─── TAB: PERMISSIONS ─────────────────────────────────────────────
-function PermissionsTab() {
+export function PermissionsTab() {
   const { settings, permissions, refresh } = useSettings();
   const authFetch = useAuthFetch();
   const toast = useToast();
@@ -2339,11 +2339,9 @@ type Tab =
   | "documents"
   | "accounts"
   | "serials"
-  | "security"
-  | "permissions";
+  | "payments";
 
 export default function Settings() {
-  const { user } = useAuth();
   const [activeTab, setActiveTab] = useState<Tab>("company");
 
   const tabs = [
@@ -2352,10 +2350,7 @@ export default function Settings() {
     { id: "documents" as Tab, label: "Documents", icon: Printer },
     { id: "accounts" as Tab, label: "Accounts", icon: BookOpen },
     { id: "serials" as Tab, label: "Serial Numbers", icon: Hash },
-    { id: "security" as Tab, label: "Security", icon: Shield },
-    ...(user?.role === "admin"
-      ? [{ id: "permissions" as Tab, label: "Permissions", icon: Users }]
-      : []),
+    { id: "payments" as Tab, label: "Payment Methods", icon: CreditCard },
   ];
 
   return (
@@ -2390,8 +2385,7 @@ export default function Settings() {
       {activeTab === "documents" && <DocumentsTab />}
       {activeTab === "accounts" && <ChartOfAccountsTab />}
       {activeTab === "serials" && <SerialNumbersTab />}
-      {activeTab === "security" && <SecurityTab />}
-      {activeTab === "permissions" && <PermissionsTab />}
+      {activeTab === "payments" && <PaymentMethodsTab />}
     </div>
   );
 }

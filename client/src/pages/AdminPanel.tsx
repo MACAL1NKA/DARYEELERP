@@ -39,6 +39,7 @@ import {
   type Department,
 } from "../AuthContext";
 import API_BASE_URL from "../config";
+import { PermissionsTab, SecurityTab } from "./Settings";
 
 // ─── Types ────────────────────────────────────────────────────────
 interface StaffUser {
@@ -81,18 +82,13 @@ interface StoreLocation {
   can_delete?: boolean;
 }
 
-interface PaymentMethod {
-  id: number;
-  method_key: string;
-  display_name: string;
-  kind: string;
-  currency: string;
-  account_name: string;
-  is_active: boolean;
-  can_delete?: boolean;
-}
-
-type Tab = "departments" | "users" | "stores" | "payments" | "activity";
+type Tab =
+  | "departments"
+  | "users"
+  | "stores"
+  | "security"
+  | "permissions"
+  | "activity";
 
 // ─── Constants ────────────────────────────────────────────────────
 const ROLES = [
@@ -573,170 +569,6 @@ function StoreLocationModal({
           >
             {saving && <Loader2 size={14} className="animate-spin" />}
             {isEdit ? "Save Changes" : "Add Store"}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function PaymentMethodModal({
-  editMethod,
-  onClose,
-  onSaved,
-}: {
-  editMethod?: PaymentMethod;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const authFetch = useAuthFetch();
-  const isEdit = !!editMethod;
-  const [displayName, setDisplayName] = useState(editMethod?.display_name ?? "");
-  const [kind, setKind] = useState(editMethod?.kind ?? "cash");
-  const [currency, setCurrency] = useState(editMethod?.currency ?? "USD");
-  const [accountName, setAccountName] = useState(
-    editMethod?.account_name ?? "Cash on Hand",
-  );
-  const [isActive, setIsActive] = useState(editMethod?.is_active ?? true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-
-  const inputCls = `w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm
-    outline-none focus:ring-2 focus:ring-blue-500 bg-white`;
-  const labelCls = `text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5`;
-
-  const save = async () => {
-    setError("");
-    if (!displayName.trim()) {
-      setError("Payment method name is required.");
-      return;
-    }
-    setSaving(true);
-    try {
-      const res = await authFetch(
-        isEdit
-          ? `${API_BASE_URL}/api/payment-methods/${editMethod!.id}`
-          : `${API_BASE_URL}/api/payment-methods`,
-        {
-          method: isEdit ? "PUT" : "POST",
-          body: JSON.stringify({
-            display_name: displayName.trim(),
-            kind,
-            currency,
-            account_name: accountName.trim() || displayName.trim(),
-            is_active: isActive,
-          }),
-        },
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError((data as { error?: string }).error ?? "Save failed");
-        return;
-      }
-      onSaved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Save failed");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div
-      className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        className="bg-white rounded-2xl shadow-2xl w-full max-w-md"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-          <h4 className="font-extrabold text-slate-800">
-            {isEdit ? "Edit Payment Method" : "Add Payment Method"}
-          </h4>
-          <button
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-700"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="px-6 py-5 space-y-4">
-          {error && <InlineError message={error} />}
-          <div>
-            <label className={labelCls}>Name *</label>
-            <input
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              className={inputCls}
-              placeholder="Example: Zaad Dollar"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={labelCls}>Type</label>
-              <select
-                value={kind}
-                onChange={(e) => setKind(e.target.value)}
-                className={inputCls}
-              >
-                <option value="cash">Cash</option>
-                <option value="mobile_money">Mobile Money</option>
-                <option value="cheque">Cheque</option>
-                <option value="bank">Bank</option>
-              </select>
-            </div>
-            <div>
-              <label className={labelCls}>Currency</label>
-              <select
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
-                className={inputCls}
-              >
-                <option value="USD">USD</option>
-                <option value="SLSH">SLSH</option>
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className={labelCls}>Ledger Account</label>
-            <input
-              value={accountName}
-              onChange={(e) => setAccountName(e.target.value)}
-              className={inputCls}
-              placeholder="Cash on Hand - USD"
-            />
-          </div>
-          {isEdit && (
-            <label className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2.5">
-              <span className="text-sm font-bold text-slate-700">Active</span>
-              <input
-                type="checkbox"
-                checked={isActive}
-                onChange={(e) => setIsActive(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-blue-600"
-              />
-            </label>
-          )}
-        </div>
-
-        <div className="px-6 py-4 border-t border-slate-200 flex gap-3">
-          <button
-            onClick={onClose}
-            className="flex-1 py-2.5 border border-slate-200 rounded-lg text-sm
-              font-bold text-slate-600 hover:bg-slate-50"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={save}
-            disabled={saving}
-            className="flex-1 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-bold
-              hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-2"
-          >
-            {saving && <Loader2 size={14} className="animate-spin" />}
-            {isEdit ? "Save Changes" : "Add Method"}
           </button>
         </div>
       </div>
@@ -1225,14 +1057,6 @@ export default function AdminPanel() {
     edit?: StoreLocation;
   }>({ open: false });
   const [deleteStore, setDeleteStore] = useState<StoreLocation | null>(null);
-  const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
-  const [loadingPaymentMethods, setLoadingPaymentMethods] = useState(true);
-  const [paymentMethodModal, setPaymentMethodModal] = useState<{
-    open: boolean;
-    edit?: PaymentMethod;
-  }>({ open: false });
-  const [deletePaymentMethod, setDeletePaymentMethod] =
-    useState<PaymentMethod | null>(null);
 
   // ── Activity log ───────────────────────────────────────────────
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -1286,21 +1110,6 @@ export default function AdminPanel() {
     }
   }, [authFetch]);
 
-  const loadPaymentMethods = useCallback(async () => {
-    setLoadingPaymentMethods(true);
-    try {
-      const res = await authFetch(
-        `${API_BASE_URL}/api/payment-methods?include_inactive=true`,
-      );
-      const data = await res.json();
-      setPaymentMethods(Array.isArray(data) ? data : []);
-    } catch {
-      /* keep */
-    } finally {
-      setLoadingPaymentMethods(false);
-    }
-  }, [authFetch]);
-
   const loadLogs = useCallback(async () => {
     setLoadingL(true);
     try {
@@ -1324,8 +1133,7 @@ export default function AdminPanel() {
     loadDepartments();
     loadUsers();
     loadLocations();
-    loadPaymentMethods();
-  }, [loadDepartments, loadUsers, loadLocations, loadPaymentMethods]);
+  }, [loadDepartments, loadUsers, loadLocations]);
 
   useEffect(() => {
     if (activeTab === "activity") loadLogs();
@@ -1366,23 +1174,6 @@ export default function AdminPanel() {
       await loadDepartments();
     },
     [authFetch, loadDepartments, loadLocations],
-  );
-
-  const handleDeletePaymentMethod = useCallback(
-    async (method: PaymentMethod) => {
-      const res = await authFetch(
-        `${API_BASE_URL}/api/payment-methods/${method.id}`,
-        { method: "DELETE" },
-      );
-      if (!res.ok) {
-        const e = await res.json().catch(() => ({}));
-        throw new Error(
-          (e as { error?: string }).error ?? "Failed to delete payment method",
-        );
-      }
-      await loadPaymentMethods();
-    },
-    [authFetch, loadPaymentMethods],
   );
 
   const handleDeactivate = useCallback(
@@ -1448,12 +1239,11 @@ export default function AdminPanel() {
     return {
       totalDepts: departments.length,
       totalStores: locations.length,
-      totalPaymentMethods: paymentMethods.length,
       totalUsers: users.length,
       activeUsers: users.filter((u) => u.is_active).length,
       todayLogs: logs.filter((l) => l.created_at.startsWith(today)).length,
     };
-  }, [departments, locations, paymentMethods, users, logs]);
+  }, [departments, locations, users, logs]);
 
   // ─── Render ──────────────────────────────────────────────────
   return (
@@ -1464,12 +1254,12 @@ export default function AdminPanel() {
           Admin Panel
         </h2>
         <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-1">
-          Departments - Staff Management - Stores Management - Payment Methods - Activity Log
+          Departments - Staff Management - Stores Management - Security - Permissions - Activity Log
         </p>
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-6 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
         <StatCard
           label="Departments"
           value={String(stats.totalDepts)}
@@ -1481,12 +1271,6 @@ export default function AdminPanel() {
           value={String(stats.totalStores)}
           icon={Store}
           color="text-teal-600"
-        />
-        <StatCard
-          label="Payment Methods"
-          value={String(stats.totalPaymentMethods)}
-          icon={CreditCard}
-          color="text-emerald-600"
         />
         <StatCard
           label="Total Staff"
@@ -1515,7 +1299,8 @@ export default function AdminPanel() {
             { id: "departments", label: "Departments", icon: Building2 },
             { id: "users", label: "Staff", icon: Users },
             { id: "stores", label: "Stores Management", icon: Store },
-            { id: "payments", label: "Payment Methods", icon: CreditCard },
+            { id: "security", label: "Security", icon: ShieldCheck },
+            { id: "permissions", label: "Permissions", icon: Users },
             { id: "activity", label: "Activity Log", icon: Activity },
           ] as const
         ).map((tab) => (
@@ -1931,139 +1716,8 @@ export default function AdminPanel() {
         </div>
       )}
 
-      {activeTab === "payments" && (
-        <div>
-          <div className="flex items-center justify-between mb-4 gap-4 flex-wrap">
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-700 uppercase tracking-wide">
-                Payment Methods
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Cashier receipt methods and ledger debit accounts
-              </p>
-            </div>
-            <button
-              onClick={() => setPaymentMethodModal({ open: true })}
-              className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2
-                rounded-lg text-sm font-bold hover:bg-blue-700 transition-colors"
-            >
-              <Plus size={15} /> Add Method
-            </button>
-          </div>
-
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-            {loadingPaymentMethods ? (
-              <Spinner />
-            ) : (
-              <table className="w-full text-left border-collapse">
-                <thead className="bg-slate-50 border-b border-slate-200">
-                  <tr>
-                    {[
-                      "Method",
-                      "Type",
-                      "Currency",
-                      "Ledger Account",
-                      "Status",
-                      "Actions",
-                    ].map((h) => (
-                      <th
-                        key={h}
-                        className="px-5 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider"
-                      >
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {paymentMethods.map((method) => (
-                    <tr
-                      key={method.id}
-                      className={`hover:bg-slate-50 transition-colors ${
-                        !method.is_active ? "opacity-60" : ""
-                      }`}
-                    >
-                      <td className="px-5 py-3">
-                        <p className="text-sm font-bold text-slate-800">
-                          {method.display_name}
-                        </p>
-                        <p className="text-[10px] text-slate-400 font-mono">
-                          {method.method_key}
-                        </p>
-                      </td>
-                      <td className="px-5 py-3">
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600">
-                          {method.kind.replace(/_/g, " ")}
-                        </span>
-                      </td>
-                      <td className="px-5 py-3 text-xs font-extrabold text-slate-700">
-                        {method.currency}
-                      </td>
-                      <td className="px-5 py-3 text-xs font-semibold text-slate-600">
-                        {method.account_name}
-                      </td>
-                      <td className="px-5 py-3">
-                        <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            method.is_active
-                              ? "bg-green-100 text-green-700"
-                              : "bg-slate-100 text-slate-500"
-                          }`}
-                        >
-                          {method.is_active ? "Active" : "Inactive"}
-                        </span>
-                      </td>
-                      <td className="px-5 py-3">
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() =>
-                              setPaymentMethodModal({ open: true, edit: method })
-                            }
-                            className="text-[10px] font-bold text-blue-600 hover:text-blue-800
-                              bg-blue-50 hover:bg-blue-100 px-2.5 py-1.5 rounded-lg
-                              transition-colors flex items-center gap-1"
-                          >
-                            <Edit2 size={11} /> Edit
-                          </button>
-                          <button
-                            onClick={() => setDeletePaymentMethod(method)}
-                            disabled={!method.can_delete}
-                            title={
-                              method.can_delete
-                                ? "Delete unused payment method"
-                                : "Deactivate methods already used by approved transactions"
-                            }
-                            className={`text-[10px] font-bold px-2.5 py-1.5 rounded-lg transition-colors flex items-center gap-1 ${
-                              method.can_delete
-                                ? "text-red-600 border border-red-200 hover:bg-red-50"
-                                : "text-slate-300 border border-slate-200 cursor-not-allowed"
-                            }`}
-                          >
-                            <Trash2 size={11} /> Delete
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {paymentMethods.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="py-14 text-center">
-                        <CreditCard
-                          size={28}
-                          className="mx-auto mb-2 text-slate-300"
-                        />
-                        <p className="text-sm text-slate-400 font-medium">
-                          No payment methods found
-                        </p>
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
-      )}
+      {activeTab === "security" && <SecurityTab />}
+      {activeTab === "permissions" && <PermissionsTab />}
 
       {activeTab === "activity" && (
         <div>
@@ -2313,17 +1967,6 @@ export default function AdminPanel() {
         />
       )}
 
-      {paymentMethodModal.open && (
-        <PaymentMethodModal
-          editMethod={paymentMethodModal.edit}
-          onClose={() => setPaymentMethodModal({ open: false })}
-          onSaved={() => {
-            setPaymentMethodModal({ open: false });
-            loadPaymentMethods();
-          }}
-        />
-      )}
-
       {deleteStore && (
         <ConfirmDeactivateModal
           user={{
@@ -2341,27 +1984,6 @@ export default function AdminPanel() {
           onConfirm={() => handleDeleteStore(deleteStore)}
           title="Delete Store / Branch"
           message={`${deleteStore.name} will be permanently deleted. This is only allowed when the store has no stock, movements, purchases, transfers, or department links.`}
-          confirmLabel="Delete"
-        />
-      )}
-
-      {deletePaymentMethod && (
-        <ConfirmDeactivateModal
-          user={{
-            id: deletePaymentMethod.id,
-            username: deletePaymentMethod.method_key,
-            full_name: deletePaymentMethod.display_name,
-            role: "payment",
-            is_active: deletePaymentMethod.is_active,
-            created_at: "",
-            department_id: null,
-            department_name: null,
-            department_type: null,
-          }}
-          onClose={() => setDeletePaymentMethod(null)}
-          onConfirm={() => handleDeletePaymentMethod(deletePaymentMethod)}
-          title="Delete Payment Method"
-          message={`${deletePaymentMethod.display_name} will be permanently deleted. Methods already used by receipts should be deactivated instead.`}
           confirmLabel="Delete"
         />
       )}
